@@ -1,0 +1,9 @@
+opencv-python
+numpy
+paddlepaddle
+paddleocr
+langdetect
+google-genai
+python-dotenv
+matplotlib
+gradio
