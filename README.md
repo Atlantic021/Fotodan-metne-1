@@ -8,36 +8,33 @@ El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine gör�
    - Görüntüler en-boy oranı korunarak en fazla `1800 px` genişliğe ölçeklenir.
    - Geçici bulanık kopyada `Canny` + `findContours` ile 4 köşe tespit edilirse perspektif düzeltilir (`warpPerspective`).
    - 4 köşe kadrajda görünmüyorsa CIELAB `L` kanalı ve Otsu tabanlı **`auto_crop_paper`** devreye girer; koyu masa/arka plan kırpılırken sayfadaki diyagramlar korunur.
+
 2. **Çarpımsal Gölge Temizleme, Kenar Kırpma & Mürekkep Korumalı Çizgi Silme:**
    - Fiziksel aydınlatma-yansıma modeli ($I = R \cdot L$) üzerinden `dilate + medianBlur` ile aydınlatma yüzeyi çıkarılır ve `cv2.divide` ile gölgeler temizlenir.
    - Sayfa kenarındaki koyu çerçeve ve tarama parazitleri `border_trim_ratio` ile içe doğru kırpılır; alfa kanalının dış çerçevesi sıfırlanır.
    - Koyu mürekkep pikselleri (`gray < 155`) korunarak yalnızca boş kağıttaki yatay/dikey defter çizgileri morfolojik açma (`MORPH_OPEN`) ile silinir.
    - Tek geçişte 3 çıktı üretilir: `white_bg` (OCR girdisi), `scanner_image` (siyah-beyaz tarayıcı çıktısı) ve `transparent_bgra` (çizim kırpma ve gömme için şeffaf PNG).
+
 3. **Metin Okuma & Dil Algılama:**
    - **PaddleOCR 3.x** (`.predict()`, `enable_mkldnn=False`, `text_det_unclip_ratio=1.7`) ile metin kutuları çıkarılır ve medyan satır yüksekliğine göre dinamik olarak okuma sırasına dizilir.
-   - Deneysel testlerde TrOCR'ın uzun/sıkışık satırlarda semantik halüsinasyon ürettiği görüldüğü için karakter iskeletini koruyan PaddleOCR tercih edilmiştir.
-   - Okunan ham metnin baskın dili `langdetect` ile otomatik belirlenir.
-4. **Bölge Ayrıştırma (`layout_analyzer.py`):**
-   - Temizlenmiş sayfa ve OCR kutuları analiz edilerek bölgeler `text`, `formula` ve `drawing` olarak etiketlenir; renkli önizleme görseli ve JSON çıktısı üretilir.
-5. **Formülden LaTeX'e Çeviri (`formula_ocr.py`):**
-   - Tespit edilen `formula` kırpımları önce `pix2tex` (`LatexOCR`) ile, kullanılamıyorsa Gemini fallback ile saf LaTeX ifadesine çevrilir.
-6. **LLM Düzeltme, Özet ve 5 Çalışma Kartı (`llm_processor.py`):**
-   - Ham OCR çıktısı düşük sıcaklıklı (`temperature=0.1`) ve katı JSON şemalı Gemini çağrısıyla bağlamsal olarak düzeltilir, özetlenir ve 5 çalışma kartına (flashcard) dönüştürülür.
-7. **Gradio Web Arayüzü ve Çizim Gömme (`app.py`):**
-   - **Temizlenmiş Görseller**, **Bölge Ayrıştırma** (görsel + JSON), **Formüller (LaTeX)** (düzenlenebilir kutu + canlı `$$...$$` önizleme), **Metin Karşılaştırma** ve **Özet ve 5 Kart** sekmelerini sunar.
-   - Tespit edilen `drawing` bölgeleri `outputs/drawings/` altına şeffaf PNG olarak kaydedilir, galeride listelenir ve düzeltilmiş nota gömülür.
+   - Tespit edilen dil otomatik belirlenir ve işlem akışı buna göre yönlendirilir.
 
-## Proje Dosya Yapısı
+4. **Bölge Ayrıştırma & Formül-LaTeX (`layout_analyzer.py`, `formula_ocr.py`):**
+   - Sayfadaki metin, çizim/diyagram ve matematiksel formül bölgeleri ayrıştırılır.
+   - Formül bölgeleri LaTeX formatına dönüştürülür; API kaynaklı yoğunluk/bağlantı hatalarında (`503` vb.) `try/except` koruması sayesinde uygulamanın çökmesi engellenerek OCR ve görsel çıktılar sorunsuz üretilir.
 
-```text
-Fotodan-metne-1/
-├── vision_ocr.py       # OpenCV ön işleme, kenar temizliği, auto-crop, PaddleOCR 3.x ve dil algılama
-├── layout_analyzer.py  # Bölge ayrıştırma (text, formula, drawing) ve etiketli görsel üretimi
-├── formula_ocr.py      # Formül kırpımlarından LaTeX üretimi (pix2tex + Gemini fallback)
-├── llm_processor.py    # Gemini API ile OCR düzeltme, özet ve 5 çalışma kartı (JSON)
-├── main.py             # Tüm boru hattını uçtan uca çalıştıran CLI/giriş dosyası
-├── app.py              # Gradio web demo arayüzü, canlı LaTeX önizleme ve çizim gömme
-├── requirements.txt    # Gerekli Python kütüphaneleri
-├── .env.example        # API anahtarı şablonu
-├── .gitignore          # GitHub'a gönderilmeyecek geçici, gizli ve çıktı dosyaları
-└── README.md           # Proje dokümantasyonu
+5. **LLM Düzeltme, Özet, 5 Çalışma Kartı & Yedek (Fallback) Sistemi (`llm_processor.py`):**
+   - Ham OCR metni bağlama göre düzeltilir, ana fikirler maddeler halinde özetlenir ve nota özel 5 adet soru-cevap (flashcard) üretilir.
+   - Birincil olarak **Google Gemini** (`gemini-3.5-flash-lite` → `gemini-3.8-flash`) modelleri denenir.
+   - Geçici hatalarda (`503` / `429`) otomatik tekrar deneme (**retry**) uygulanır; Gemini yanıt vermezse sistem otomatik olarak **Groq API (`openai/gpt-oss-120b`)** yedeğine geçer.
+
+6. **Çoklu Sayfa Arayüzü (`app.py`):**
+   - Gradio tabanlı arayüzde yüklenen tüm sayfalar `gr.Gallery` bileşeniyle yan yana görüntülenir ve tıklanarak büyütülebilir.
+   - Temizlenmiş görseller, bölge ayrıştırma, formüller (LaTeX), metin karşılaştırma ve özet/5 kart çıktıları sekmeli yapıda sunulur.
+
+## Kurulum ve Çalıştırma
+
+### 1. Depoyu Klonlayın
+```bash
+git clone [https://github.com/Atlantic021/Fotodan-metne-1.git](https://github.com/Atlantic021/Fotodan-metne-1.git)
+cd Fotodan-metne-1
