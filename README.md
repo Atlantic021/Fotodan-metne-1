@@ -36,5 +36,29 @@ El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine gör�
 
 ### 1. Depoyu Klonlayın
 ```bash
-git clone [https://github.com/Atlantic021/Fotodan-metne-1.git](https://github.com/Atlantic021/Fotodan-metne-1.git)
+git clone https://github.com/Atlantic021/Fotodan-metne-1.git
 cd Fotodan-metne-1
+```
+
+### 2. Gerekli Paketleri Kurun
+```bash
+pip install -r requirements.txt
+pip install openai
+```
+
+### 3. Ortam Değişkenlerini (`.env`) Ayarlayın
+Proje ana dizininde `.env.example` (veya `env.example`) dosyasını `.env` olarak kopyalayıp kendi API anahtarlarınızı girin:
+
+```env
+GEMINI_API_KEY=gemini_api_anahtariniz
+GROQ_API_KEY=groq_api_anahtariniz
+```
+
+> **Not:** `.env` dosyası `.gitignore` içinde tanımlı olduğu için GitHub'a yüklenmez.
+
+### 4. Uygulamayı Başlatın
+```bash
+python app.py
+```
+
+Terminalde verilen yerel adresi (varsayılan: `http://localhost:7860`) tarayıcınızda açarak kullanabilirsiniz.
