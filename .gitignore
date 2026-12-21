@@ -1,0 +1,31 @@
+# Ortam ve gizli anahtarlar
+.env
+*.env
+!env.example
+!.env.example
+
+# Sanal ortamlar ve önbellekler
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# IDE ve sistem dosyaları
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Çıktılar ve geçici görseller
+outputs/
+*.jpg
+*.jpeg
+*.png
+!test_not.jpg
+!example*.png
+.env
