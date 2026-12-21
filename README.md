@@ -8,78 +8,36 @@ El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine gör�
    - Görüntüler en-boy oranı korunarak en fazla `1800 px` genişliğe ölçeklenir.
    - Geçici bulanık kopyada `Canny` + `findContours` ile 4 köşe tespit edilirse perspektif düzeltilir (`warpPerspective`).
    - 4 köşe kadrajda görünmüyorsa CIELAB `L` kanalı ve Otsu tabanlı **`auto_crop_paper`** devreye girer; koyu masa/arka plan kırpılırken sayfadaki diyagramlar korunur.
-2. **Çarpımsal Gölge Temizleme & Mürekkep Korumalı Çizgi Silme:**
+2. **Çarpımsal Gölge Temizleme, Kenar Kırpma & Mürekkep Korumalı Çizgi Silme:**
    - Fiziksel aydınlatma-yansıma modeli ($I = R \cdot L$) üzerinden `dilate + medianBlur` ile aydınlatma yüzeyi çıkarılır ve `cv2.divide` ile gölgeler temizlenir.
+   - Sayfa kenarındaki koyu çerçeve ve tarama parazitleri `border_trim_ratio` ile içe doğru kırpılır; alfa kanalının dış çerçevesi sıfırlanır.
    - Koyu mürekkep pikselleri (`gray < 155`) korunarak yalnızca boş kağıttaki yatay/dikey defter çizgileri morfolojik açma (`MORPH_OPEN`) ile silinir.
-   - Tek geçişte 3 çıktı üretilir: `white_bg` (OCR girdisi), `scanner_image` (siyah-beyaz tarayıcı çıktısı) ve `transparent_bgra` (bonus diyagram gömme için şeffaf PNG).
+   - Tek geçişte 3 çıktı üretilir: `white_bg` (OCR girdisi), `scanner_image` (siyah-beyaz tarayıcı çıktısı) ve `transparent_bgra` (çizim kırpma ve gömme için şeffaf PNG).
 3. **Metin Okuma & Dil Algılama:**
    - **PaddleOCR 3.x** (`.predict()`, `enable_mkldnn=False`, `text_det_unclip_ratio=1.7`) ile metin kutuları çıkarılır ve medyan satır yüksekliğine göre dinamik olarak okuma sırasına dizilir.
    - Deneysel testlerde TrOCR'ın uzun/sıkışık satırlarda semantik halüsinasyon ürettiği görüldüğü için karakter iskeletini koruyan PaddleOCR tercih edilmiştir.
    - Okunan ham metnin baskın dili `langdetect` ile otomatik belirlenir.
-4. **LLM Düzeltme, Özet ve 5 Çalışma Kartı (`llm_processor.py`):**
-   - Ham OCR çıktısı düşük sıcaklıklı (`temperature=0.1`) ve katı JSON şemalı `gemini-3.5-flash-lite` çağrısıyla bağlamsal olarak düzeltilir, özetlenir ve 5 çalışma kartına (flashcard) dönüştürülür.
-5. **Gradio Web Arayüzü (`app.py`):**
-   - Fotoğraf yükleme, temizlenmiş görselleri inceleme, ham/düzeltilmiş metni karşılaştırma, özet ve 5 çalışma kartını görüntüleme arayüzü.
+4. **Bölge Ayrıştırma (`layout_analyzer.py`):**
+   - Temizlenmiş sayfa ve OCR kutuları analiz edilerek bölgeler `text`, `formula` ve `drawing` olarak etiketlenir; renkli önizleme görseli ve JSON çıktısı üretilir.
+5. **Formülden LaTeX'e Çeviri (`formula_ocr.py`):**
+   - Tespit edilen `formula` kırpımları önce `pix2tex` (`LatexOCR`) ile, kullanılamıyorsa Gemini fallback ile saf LaTeX ifadesine çevrilir.
+6. **LLM Düzeltme, Özet ve 5 Çalışma Kartı (`llm_processor.py`):**
+   - Ham OCR çıktısı düşük sıcaklıklı (`temperature=0.1`) ve katı JSON şemalı Gemini çağrısıyla bağlamsal olarak düzeltilir, özetlenir ve 5 çalışma kartına (flashcard) dönüştürülür.
+7. **Gradio Web Arayüzü ve Çizim Gömme (`app.py`):**
+   - **Temizlenmiş Görseller**, **Bölge Ayrıştırma** (görsel + JSON), **Formüller (LaTeX)** (düzenlenebilir kutu + canlı `$$...$$` önizleme), **Metin Karşılaştırma** ve **Özet ve 5 Kart** sekmelerini sunar.
+   - Tespit edilen `drawing` bölgeleri `outputs/drawings/` altına şeffaf PNG olarak kaydedilir, galeride listelenir ve düzeltilmiş nota gömülür.
 
 ## Proje Dosya Yapısı
 
 ```text
-ders-notu-tarayici/
-├── vision_ocr.py       # OpenCV ön işleme, auto-crop, PaddleOCR 3.x ve dil algılama
+Fotodan-metne-1/
+├── vision_ocr.py       # OpenCV ön işleme, kenar temizliği, auto-crop, PaddleOCR 3.x ve dil algılama
+├── layout_analyzer.py  # Bölge ayrıştırma (text, formula, drawing) ve etiketli görsel üretimi
+├── formula_ocr.py      # Formül kırpımlarından LaTeX üretimi (pix2tex + Gemini fallback)
 ├── llm_processor.py    # Gemini API ile OCR düzeltme, özet ve 5 çalışma kartı (JSON)
 ├── main.py             # Tüm boru hattını uçtan uca çalıştıran CLI/giriş dosyası
-├── app.py              # Gradio web demo arayüzü
+├── app.py              # Gradio web demo arayüzü, canlı LaTeX önizleme ve çizim gömme
 ├── requirements.txt    # Gerekli Python kütüphaneleri
 ├── .env.example        # API anahtarı şablonu
-├── .gitignore          # GitHub'a gönderilmeyecek geçici ve gizli dosyalar
+├── .gitignore          # GitHub'a gönderilmeyecek geçici, gizli ve çıktı dosyaları
 └── README.md           # Proje dokümantasyonu
-```
-
-## Kurulum
-
-### Yerel Ortam
-```bash
-pip install -r requirements.txt
-```
-
-`.env.example` dosyasını `.env` olarak kopyalayıp kendi Gemini API anahtarınızı ekleyin.
-
-### Google Colab (T4 GPU)
-```python
-!git clone https://github.com/KULLANICI_ADIN/ders-notu-tarayici.git
-%cd ders-notu-tarayici
-!pip install -q -r requirements.txt
-```
-
-## Kullanım
-
-### Komut Satırı (CLI)
-```bash
-# Tam boru hattı (OpenCV + PaddleOCR + Gemini LLM)
-python main.py test_not.jpg
-
-# Kareli defter notu için dikey çizgi temizlemeyi de açarak
-python main.py test_not.jpg --kareli
-
-# Yalnızca OpenCV + PaddleOCR (API anahtarı olmadan)
-python main.py test_not.jpg --no-llm
-```
-
-### Gradio Web Arayüzü
-```bash
-# Yerel bilgisayarda
-python app.py
-
-# Google Colab'da herkese açık demo linki (.gradio.live) almak için
-GEMINI_API_KEY="ANAHTARIN" python app.py --share
-```
-
-## Kaynakça
-
-- **Gonzalez, R. C., & Woods, R. E. (2018).** *Digital Image Processing* (4th ed.), Pearson.
-- **OpenCV Official Documentation:** *Geometric Transformations, Image Thresholding, Color Conversions (CIELAB) & Morphological Operations* (`docs.opencv.org/4.x/`).
-- **PaddlePaddle / PaddleOCR 3.x Documentation:** *PP-OCR Pipeline & Python `.predict()` API* (`paddlepaddle.github.io/PaddleOCR`).
-- **Li, M. et al. (2021).** *TrOCR: Transformer-based Optical Character Recognition with Pre-trained Models*, AAAI / Microsoft Research.
-- **Shuyo, N. (2010).** *Language Detection Library (`langdetect`)* (`pypi.org/project/langdetect/`).
-- **Google AI for Developers:** *Gemini API Python SDK (`google-genai`) & Structured JSON Outputs* (`ai.google.dev/gemini-api/docs`).
-- **Gradio Official Documentation:** *Blocks & Sharing Your App* (`gradio.app/docs`).
