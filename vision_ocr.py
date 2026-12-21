@@ -14,15 +14,6 @@ DetectorFactory.seed = 0  # Deterministik dil algılama için sabit seed
 class NotebookVisionPipeline:
     """
     Ders Notu Tarayıcı — Görüntü Ön İşleme, Auto-Crop, Dil Algılama ve OCR Modülü.
-
-    Akış:
-    1. Ölçekleme (max_width=1800)
-    2. Perspektif düzeltme (4 köşe bulunamazsa CIELAB tabanlı auto_crop_paper)
-    3. Çarpımsal gölge temizleme (I = R * L -> cv2.divide)
-    4. Mürekkep korumalı defter çizgisi silme (MORPH_OPEN + ink_mask)
-    5. 3'lü çıktı üretimi (white_bg, scanner_image, transparent_bgra)
-    6. PaddleOCR 3.x (.predict) + medyan yükseklik tabanlı dinamik satır sıralama
-    7. Otomatik dil algılama (langdetect)
     """
 
     def __init__(
@@ -35,6 +26,7 @@ class NotebookVisionPipeline:
         remove_horizontal_lines: bool = True,
         remove_vertical_lines: bool = False,
         det_unclip_ratio: float = 1.7,
+        border_trim_ratio: float = 0.015,
     ):
         self.max_width = max_width
         self.bg_threshold = bg_threshold
@@ -42,6 +34,7 @@ class NotebookVisionPipeline:
         self.conf_threshold = conf_threshold
         self.remove_horizontal_lines = remove_horizontal_lines
         self.remove_vertical_lines = remove_vertical_lines
+        self.border_trim_ratio = border_trim_ratio
 
         ocr_kwargs = dict(
             lang=lang,
@@ -56,7 +49,6 @@ class NotebookVisionPipeline:
             self.ocr = PaddleOCR(**ocr_kwargs)
 
     def _resize_image(self, img: np.ndarray) -> np.ndarray:
-        """Görüntüyü en-boy oranını koruyarak standart maksimum genişliğe ölçekler."""
         h, w = img.shape[:2]
         if w <= self.max_width:
             return img
@@ -65,7 +57,6 @@ class NotebookVisionPipeline:
 
     @staticmethod
     def _order_points(pts: np.ndarray) -> np.ndarray:
-        """4 köşeyi sol-üst, sağ-üst, sağ-alt, sol-alt sırasına dizer."""
         rect = np.zeros((4, 2), dtype="float32")
         s = pts.sum(axis=1)
         rect[0] = pts[np.argmin(s)]
@@ -76,7 +67,6 @@ class NotebookVisionPipeline:
         return rect
 
     def _four_point_transform(self, image: np.ndarray, pts: np.ndarray) -> np.ndarray:
-        """Tespit edilen 4 köşeye göre kuş bakışı perspektif dönüşümü uygular."""
         rect = self._order_points(pts)
         tl, tr, br, bl = rect
         max_w = max(int(np.linalg.norm(br - bl)), int(np.linalg.norm(tr - tl)))
@@ -89,7 +79,6 @@ class NotebookVisionPipeline:
         return cv2.warpPerspective(image, M, (max_w, max_h))
 
     def detect_and_warp(self, img: np.ndarray) -> tuple[np.ndarray, bool]:
-        """Sayfa kenarlarını bulup düzeltir; 4 köşe net görünmüyorsa orijinali döndürür."""
         h, w = img.shape[:2]
         gray_tmp = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         blurred_tmp = cv2.GaussianBlur(gray_tmp, (5, 5), 0)
@@ -107,10 +96,6 @@ class NotebookVisionPipeline:
 
     @staticmethod
     def auto_crop_paper(img: np.ndarray, pad_ratio: float = 0.02) -> tuple[np.ndarray, bool]:
-        """
-        Perspektif düzeltme başarısız olduğunda koyu arka plan/masayı atıp
-        CIELAB L kanalı üzerinden parlak defter kağıdı alanını kırpar (diyagramları korur).
-        """
         h, w = img.shape[:2]
         img_area = h * w
 
@@ -139,11 +124,16 @@ class NotebookVisionPipeline:
 
         return img, False
 
+    def _trim_borders(self, img: np.ndarray) -> np.ndarray:
+        """Kenar siyah şerit ve tarama parazitlerini içe doğru kırpar."""
+        h, w = img.shape[:2]
+        px_x = int(w * self.border_trim_ratio)
+        px_y = int(h * self.border_trim_ratio)
+        if w - 2 * px_x > 100 and h - 2 * px_y > 100:
+            return img[px_y : h - px_y, px_x : w - px_x]
+        return img
+
     def remove_notebook_lines(self, shadow_free_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Defter çizgilerini morfolojik açma ile bulur; koyu mürekkep maskesini
-        çıkararak harflere dokunmadan yalnızca boş kağıttaki çizgileri temizler.
-        """
         h, w = shadow_free_bgr.shape[:2]
         gray = cv2.cvtColor(shadow_free_bgr, cv2.COLOR_BGR2GRAY)
 
@@ -180,7 +170,7 @@ class NotebookVisionPipeline:
         return cleaned, safe_line_mask
 
     def clean_page(self, img: np.ndarray) -> dict:
-        """Çarpımsal gölge temizleme, çizgi silme ve 3'lü çıktı (beyaz/tarayıcı/şeffaf)."""
+        img = self._trim_borders(img)
         planes = cv2.split(img)
         reflectance_planes = []
         dilate_kernel = np.ones((7, 7), np.uint8)
@@ -194,25 +184,33 @@ class NotebookVisionPipeline:
         shadow_free_bgr = cv2.merge(reflectance_planes)
         lineless_bgr, line_mask = self.remove_notebook_lines(shadow_free_bgr)
         gray = cv2.cvtColor(lineless_bgr, cv2.COLOR_BGR2GRAY)
+        gray_smooth = cv2.medianBlur(gray, 3)
 
         alpha = np.clip(
-            (self.bg_threshold - gray.astype(np.float32)) / max(self.bg_threshold, 1) * 255.0 * 2.5,
+            (self.bg_threshold - gray_smooth.astype(np.float32))
+            / max(self.bg_threshold, 1)
+            * 255.0
+            * 2.5,
             0,
             255,
         ).astype(np.uint8)
-        alpha[gray >= self.bg_threshold] = 0
+        alpha[gray_smooth >= self.bg_threshold] = 0
 
-        # 1) Pürüzsüz beyaz arka planlı renkli görüntü (OCR girdisi)
+        # En dış 6 piksellik çerçevede alfa gürültüsünü sıfırla
+        border_px = 6
+        alpha[:border_px, :] = 0
+        alpha[-border_px:, :] = 0
+        alpha[:, :border_px] = 0
+        alpha[:, -border_px:] = 0
+
         alpha_f = (alpha.astype(np.float32) / 255.0)[:, :, None]
         white_bg = (
             lineless_bgr.astype(np.float32) * alpha_f + 255.0 * (1.0 - alpha_f)
         ).astype(np.uint8)
 
-        # 2) Şeffaf arka planlı BGRA PNG (Bonus diyagram gömme için)
         b, g, r = cv2.split(lineless_bgr)
         transparent_bgra = cv2.merge([b, g, r, alpha])
 
-        # 3) Yüksek kontrastlı siyah-beyaz tarayıcı çıktısı
         white_gray = cv2.cvtColor(white_bg, cv2.COLOR_BGR2GRAY)
         scanner_img = cv2.adaptiveThreshold(
             white_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10
@@ -227,7 +225,6 @@ class NotebookVisionPipeline:
 
     @staticmethod
     def _sort_blocks(blocks: list[dict]) -> list[dict]:
-        """Medyan kutu yüksekliğine göre dinamik satır kümeleme ve soldan sağa sıralama."""
         if not blocks:
             return []
 
@@ -253,7 +250,6 @@ class NotebookVisionPipeline:
 
     @staticmethod
     def detect_note_language(text: str) -> dict:
-        """OCR ham metninden baskın dili ve güven olasılığını çıkarır."""
         cleaned = text.strip()
         if len(cleaned) < 20:
             return {"lang": "unknown", "confidence": 0.0}
@@ -264,7 +260,6 @@ class NotebookVisionPipeline:
             return {"lang": "unknown", "confidence": 0.0}
 
     def run_ocr(self, image_bgr: np.ndarray) -> dict:
-        """PaddleOCR 3.x .predict() ile satırları okur ve dinamik sıralar."""
         results = self.ocr.predict(image_bgr)
         blocks = []
         annotated = image_bgr.copy()
@@ -302,10 +297,6 @@ class NotebookVisionPipeline:
         }
 
     def preprocess_only(self, image_bgr: np.ndarray) -> dict:
-        """
-        Bonus (DocLayout-YOLO) katmanı için yalnızca ön işleme çıktısını döndürür.
-        Perspektif bulunamazsa orijinal yüksek çözünürlükten kağıdı kırpıp yeniden ölçekler.
-        """
         resized = self._resize_image(image_bgr)
         warped, perspective_applied = self.detect_and_warp(resized)
         auto_cropped = False
@@ -322,7 +313,6 @@ class NotebookVisionPipeline:
         return cleaned
 
     def process_image(self, image_bgr: np.ndarray) -> dict:
-        """NumPy BGR görseli doğrudan işler (Gradio entegrasyonu için ana giriş noktası)."""
         cleaned = self.preprocess_only(image_bgr)
         ocr_out = self.run_ocr(cleaned["white_bg"])
         lang_info = self.detect_note_language(ocr_out["full_text"])
@@ -351,7 +341,6 @@ class NotebookVisionPipeline:
         }
 
     def process(self, image_path: str) -> dict:
-        """Dosya yolundan görsel okuyup tüm boru hattını çalıştırır."""
         img = cv2.imread(image_path)
         if img is None:
             raise FileNotFoundError(f"Görsel okunamadı: {image_path}")
