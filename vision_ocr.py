@@ -7,9 +7,41 @@ import cv2
 import numpy as np
 from paddleocr import PaddleOCR
 from langdetect import detect_langs, DetectorFactory
+import paddle
 
 DetectorFactory.seed = 0  # Deterministik dil algılama için sabit seed
 
+def is_dark_background(img_bgr: np.ndarray, dark_median_threshold: float = 110.0) -> bool:
+    """
+    Görüntünün arka planının koyu (siyah zemin + beyaz yazı) olup olmadığını tespit eder.
+    """
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+
+    pad_y, pad_x = int(h * 0.12), int(w * 0.12)
+    center = gray[pad_y:h - pad_y, pad_x:w - pad_x] if h > 20 and w > 20 else gray
+
+    median_val = float(np.median(center))
+    dark_pixel_ratio = float(np.mean(center < 100))
+
+    return median_val < dark_median_threshold and dark_pixel_ratio > 0.55
+
+
+def normalize_polarity(img_bgr: np.ndarray, mode: str = "auto") -> tuple[np.ndarray, bool]:
+    """
+    mode: "auto", "light", "dark"
+    Dönüş: (işlenecek_bgr_görüntü, ters_çevrildi_mi)
+    """
+    if mode == "light":
+        return img_bgr, False
+
+    if mode == "dark":
+        return cv2.bitwise_not(img_bgr), True
+
+    if is_dark_background(img_bgr):
+        return cv2.bitwise_not(img_bgr), True
+
+    return img_bgr, False
 
 class NotebookVisionPipeline:
     """
@@ -36,13 +68,16 @@ class NotebookVisionPipeline:
         self.remove_vertical_lines = remove_vertical_lines
         self.border_trim_ratio = border_trim_ratio
 
+        ocr_device = "gpu" if paddle.device.is_compiled_with_cuda() else "cpu"
+
         ocr_kwargs = dict(
-            lang=lang,
-            use_doc_orientation_classify=False,
-            use_doc_unwarping=False,
-            use_textline_orientation=True,
-            enable_mkldnn=False,
-        )
+         lang=lang,
+         use_doc_orientation_classify=False,
+         use_doc_unwarping=False,
+         use_textline_orientation=True,
+         enable_mkldnn=False,
+         device=ocr_device,
+     )
         try:
             self.ocr = PaddleOCR(**ocr_kwargs, text_det_unclip_ratio=det_unclip_ratio)
         except ValueError:
@@ -330,8 +365,10 @@ class NotebookVisionPipeline:
             "blocks": sorted_blocks,
             "annotated_image": annotated,
         }
+    def preprocess_only(self, image_bgr: np.ndarray, polarity_mode: str = "auto") -> dict:
+        # 1. Koyu zemin + beyaz yazıysa başta ters çevir (tüm adımlar açık zemin varsayar)
+        image_bgr, was_inverted = normalize_polarity(image_bgr, mode=polarity_mode)
 
-    def preprocess_only(self, image_bgr: np.ndarray) -> dict:
         resized = self._resize_image(image_bgr)
         warped, perspective_applied = self.detect_and_warp(resized)
         auto_cropped = False
@@ -348,6 +385,7 @@ class NotebookVisionPipeline:
         cleaned["perspective_applied"] = perspective_applied
         cleaned["auto_cropped"] = auto_cropped
         cleaned["skew_deg"] = skew_deg
+        cleaned["was_inverted"] = was_inverted
         return cleaned
 
     def process_image(self, image_bgr: np.ndarray) -> dict:
