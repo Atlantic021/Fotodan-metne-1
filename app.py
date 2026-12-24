@@ -8,6 +8,7 @@ import cv2
 import gradio as gr
 import numpy as np
 
+from pdf_exporter import export_note_to_pdf
 from vision_ocr import NotebookVisionPipeline
 from llm_processor import postprocess_with_llm
 from layout_analyzer import analyze_layout
@@ -219,6 +220,11 @@ def process_note(
     summary_md = "_LLM aşaması kapalı._"
     cards_md = "_LLM aşaması kapalı._"
 
+    llm_out = None
+corrected_text = raw_text
+summary_md = "_LLM aşaması kapalı._"
+cards_md = "_LLM aşaması kapalı._"
+
     if use_llm:
         if not resolved_key:
             summary_md = "⚠ **GEMINI_API_KEY bulunamadı.** `.env` veya kutuya anahtar girin."
@@ -241,6 +247,19 @@ def process_note(
 
     regions_json = json.dumps(all_regions, ensure_ascii=False, indent=2)
 
+pdf_path = export_note_to_pdf(
+    output_path=os.path.join("outputs", "ders_notu_raporu.pdf"),
+    corrected_text=corrected_text,
+    summary=(llm_out or {}).get("ozet", []),
+    flashcards=(llm_out or {}).get("kartlar", []),
+    formulas=all_formulas,
+    drawing_paths=drawing_paths,
+    meta={
+        "page_count": len(uploaded_files),
+        "detected_lang": last_lang,
+        "avg_confidence": overall_conf,
+    },
+)
     return (
         white_bgs_rgb,
         scanner_imgs,
@@ -256,6 +275,7 @@ def process_note(
         summary_md,
         cards_md,
         drawing_paths,
+        pdf_path,
     )
 
 
@@ -319,6 +339,7 @@ def build_demo() -> gr.Blocks:
                         out_summary = gr.Markdown()
                         out_cards = gr.Markdown()
                         out_gallery = gr.Gallery(label="Temiz Çizimler (Tüm Sayfalar)", columns=3)
+                        out_pdf_file = gr.File(label="Derli Toplu PDF Raporunu İndir")
 
         run_btn.click(
             fn=process_note,
@@ -338,6 +359,7 @@ def build_demo() -> gr.Blocks:
                 out_summary,
                 out_cards,
                 out_gallery,
+                out_pdf_file,
             ],
         )
 
