@@ -53,20 +53,35 @@ def detect_regions_opencv(
         roi = binary[y1:y2, x1:x2]
         ink_ratio = float(np.mean(roi > 0))
 
-        overlap_texts: list[str] = []
+overlap_texts: list[str] = []
+        overlap_area = 0.0
         for ox1, oy1, ox2, oy2, otxt in ocr_boxes:
             ix1, iy1 = max(x1, ox1), max(y1, oy1)
             ix2, iy2 = min(x2, ox2), min(y2, oy2)
             if ix2 > ix1 and iy2 > iy1:
                 overlap_texts.append(otxt)
+                overlap_area += (ix2 - ix1) * (iy2 - iy1)
 
         joined_txt = " ".join(overlap_texts)
         math_hits = len(_MATH_PATTERN.findall(joined_txt))
         aspect = cw / max(ch, 1)
+        text_area_ratio = overlap_area / max(float(cw * ch), 1.0)
+        total_chars = sum(len(t.strip()) for t in overlap_texts)
 
         touches_border = (x1 <= 4 or y1 <= 4 or x2 >= w - 4 or y2 >= h - 4)
 
-        if len(overlap_texts) == 0 and ink_ratio > 0.025 and not touches_border:
+        is_labeled_graph = (
+            not touches_border
+            and cw >= w * 0.14
+            and ch >= h * 0.11
+            and aspect < 3.2
+            and ink_ratio > 0.02
+            and len(overlap_texts) <= 8
+            and total_chars <= 35
+            and text_area_ratio < 0.22
+        )
+
+        if (len(overlap_texts) == 0 and ink_ratio > 0.025 and not touches_border) or is_labeled_graph:
             rtype = "drawing"
         elif math_hits >= 2 and ch < h * 0.35:
             rtype = "formula"
