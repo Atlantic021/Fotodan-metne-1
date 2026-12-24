@@ -1,5 +1,7 @@
 # Ders Notu Tarayıcı (Ekip 2)
 
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Atlantic021/Fotodan-metne-1/blob/optimize/minimize-api-usage/Fotodan_Metne_Colab.ipynb)
+
 El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine görüntüyü aşama aşama işleyen çok katmanlı ders notu sayısallaştırma sistemi.
 
 ## Mimari ve İşleme Hattı (Pipeline)
@@ -34,6 +36,8 @@ El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine gör�
    - Temizlenmiş görseller, bölge ayrıştırma, formüller (LaTeX), metin karşılaştırma ve özet/5 kart çıktıları sekmeli yapıda sunulur.
 
 ## Kurulum ve Çalıştırma
+
+> **Google Colab ile Çalıştırma:** Kurulum yapmadan tarayıcıda çalıştırmak için yukarıdaki **Open In Colab** rozetine tıklayın veya `Fotodan_Metne_Colab.ipynb` dosyasını Colab'da açın. API anahtarlarınızı sol menüdeki **Secrets** (`GEMINI_API_KEY`, opsiyonel `GROQ_API_KEY`) kısmına ekleyebilir ya da `offline` (0 API) modunu seçebilirsiniz.
 
 ### 1. Depoyu Klonlayın
 ```bash
