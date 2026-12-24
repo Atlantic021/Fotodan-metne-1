@@ -13,6 +13,8 @@ from vision_ocr import NotebookVisionPipeline
 from llm_processor import postprocess_with_llm
 from layout_analyzer import analyze_layout
 from formula_ocr import extract_formula_with_candidates
+from graph_vectorizer import vectorize_drawing_to_svg
+from pdf_exporter import export_note_to_pdf
 
 _PIPELINE_CACHE: dict[str, NotebookVisionPipeline] = {}
 
@@ -103,6 +105,7 @@ def process_note(
     bg_threshold: int,
     use_llm: bool,
     api_key_input: str,
+    vectorize_graphs: bool,
 ):
     if not uploaded_files:
         raise gr.Error("Lütfen en az bir ders notu fotoğrafı yükleyin.")
