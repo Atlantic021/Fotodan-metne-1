@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import tempfile
+
 import cv2
 import gradio as gr
 import numpy as np
 
-from pdf_exporter import export_note_to_pdf
 from vision_ocr import NotebookVisionPipeline
 from llm_processor import postprocess_with_llm
 from layout_analyzer import analyze_layout
@@ -19,7 +20,11 @@ from pdf_exporter import export_note_to_pdf
 _PIPELINE_CACHE: dict[str, NotebookVisionPipeline] = {}
 
 
-def get_pipeline(lang: str, remove_vertical_lines: bool, bg_threshold: int) -> NotebookVisionPipeline:
+def get_pipeline(
+    lang: str,
+    remove_vertical_lines: bool,
+    bg_threshold: int,
+) -> NotebookVisionPipeline:
     if lang not in _PIPELINE_CACHE:
         _PIPELINE_CACHE[lang] = NotebookVisionPipeline(
             lang=lang,
@@ -55,7 +60,11 @@ def _format_summary_and_cards(llm_out: dict, drawing_paths: list[str]) -> tuple[
         kart_bloklari.append(
             f"**Kart {i} — Soru:** {kart.get('soru', '')}\n\n> **Cevap:** {kart.get('cevap', '')}"
         )
-    kartlar_md = "\n\n---\n\n".join(kart_bloklari) if kart_bloklari else "_Çalışma kartı üretilemedi._"
+    kartlar_md = (
+        "\n\n---\n\n".join(kart_bloklari)
+        if kart_bloklari
+        else "_Çalışma kartı üretilemedi._"
+    )
 
     if drawing_paths:
         embeds = "\n".join(
@@ -94,8 +103,31 @@ def _format_formula_blocks(formulas: list[dict]) -> tuple[str, str]:
         preview_blocks.append(f"{header}\n$$\n{latex}\n$$")
 
     latex_text = "\n\n".join(latex_lines)
-    latex_preview = "\n\n---\n\n".join(preview_blocks) if preview_blocks else "_Formül bölgesi tespit edilmedi._"
+    latex_preview = (
+        "\n\n---\n\n".join(preview_blocks)
+        if preview_blocks
+        else "_Formül bölgesi tespit edilmedi._"
+    )
     return latex_text, latex_preview
+
+
+def _build_svg_preview_html(drawing_items: list[dict]) -> str:
+    svg_cards = [
+        (
+            "<div style='border:1px solid #cbd5e1;border-radius:8px;padding:12px;"
+            "margin:10px 0;background:#ffffff;'>"
+            f"<div style='font-size:12px;color:#475569;margin-bottom:6px;'>"
+            f"Sayfa {d['page']} — {html.escape(str(d.get('engine', 'svg')))}"
+            "</div>"
+            f"{d['svg_content']}"
+            "</div>"
+        )
+        for d in drawing_items
+        if (d.get("svg_content") or "").strip()
+    ]
+    if not svg_cards:
+        return "<em>Vektörel SVG modu kapalı veya grafik bölgesi tespit edilmedi.</em>"
+    return "".join(svg_cards)
 
 
 def process_note(
@@ -104,8 +136,8 @@ def process_note(
     is_grid_notebook: bool,
     bg_threshold: int,
     use_llm: bool,
-    api_key_input: str,
     vectorize_graphs: bool,
+    api_key_input: str,
 ):
     if not uploaded_files:
         raise gr.Error("Lütfen en az bir ders notu fotoğrafı yükleyin.")
@@ -124,6 +156,7 @@ def process_note(
     all_formulas: list[dict] = []
     all_regions: list[dict] = []
     drawing_paths: list[str] = []
+    drawing_items: list[dict] = []
     meta_lines: list[str] = []
 
     white_bgs_rgb: list[tuple] = []
@@ -153,7 +186,7 @@ def process_note(
         white_bgs_rgb.append((cv2.cvtColor(white_bg, cv2.COLOR_BGR2RGB), label))
         scanner_imgs.append((vision_out["scanner_image"], label))
         annotated_rgbs.append((cv2.cvtColor(vision_out["annotated_image"], cv2.COLOR_BGR2RGB), label))
-        if page_idx == 1:
+        if len(white_bgs_rgb) == 1:
             cv2.imwrite(tmp_png, transparent_bgra)
 
         regions, layout_vis_bgr = analyze_layout(white_bg, ocr_blocks=vision_out["blocks"])
@@ -161,7 +194,6 @@ def process_note(
 
         h_img, w_img = transparent_bgra.shape[:2]
         page_drawing_idx = 0
-        page_formula_idx = 0
 
         for r in regions:
             r_copy = dict(r)
@@ -175,20 +207,46 @@ def process_note(
                 continue
 
             if r["type"] == "formula":
-                page_formula_idx += 1
                 total_formulas += 1
                 crop_bgr = white_bg[y1:y2, x1:x2]
                 res = extract_formula_with_candidates(crop_bgr, api_key=resolved_key)
                 res["page"] = page_idx
                 if res["latex"]:
                     all_formulas.append(res)
+
             elif r["type"] == "drawing":
                 page_drawing_idx += 1
                 total_drawings += 1
                 crop_bgra = transparent_bgra[y1:y2, x1:x2]
-                out_path = os.path.join(drawings_dir, f"page{page_idx}_drawing_{page_drawing_idx}.png")
+                out_path = os.path.join(
+                    drawings_dir, f"page{page_idx}_drawing_{page_drawing_idx}.png"
+                )
                 cv2.imwrite(out_path, crop_bgra)
                 drawing_paths.append(out_path)
+
+                svg_content = ""
+                vec_engine = "raster"
+                if vectorize_graphs:
+                    crop_white_bgr = white_bg[y1:y2, x1:x2]
+                    vec_res = vectorize_drawing_to_svg(crop_white_bgr, api_key=resolved_key)
+                    svg_content = vec_res.get("svg", "")
+                    vec_engine = vec_res.get("engine", "raster")
+                    if svg_content:
+                        svg_path = os.path.join(
+                            drawings_dir,
+                            f"page{page_idx}_drawing_{page_drawing_idx}.svg",
+                        )
+                        with open(svg_path, "w", encoding="utf-8") as sf:
+                            sf.write(svg_content)
+
+                drawing_items.append(
+                    {
+                        "png_path": out_path,
+                        "svg_content": svg_content,
+                        "engine": vec_engine,
+                        "page": page_idx,
+                    }
+                )
 
         page_text = (vision_out["full_text"] or "").strip()
         if page_text:
@@ -211,7 +269,7 @@ def process_note(
     overall_conf = round(float(np.mean(avg_confs)), 3) if avg_confs else 0.0
 
     meta_md = (
-        f"**Sayfa:** `{len(uploaded_files)}` | "
+        f"**Sayfa:** `{len(white_bgs_rgb)}` | "
         f"**Dil:** `{last_lang}` (`{last_lang_conf}`) | "
         f"**Satır:** `{total_lines}` | "
         f"**OCR Güveni:** `{overall_conf}` | "
@@ -219,14 +277,10 @@ def process_note(
         + " • ".join(meta_lines)
     )
 
+    llm_out: dict | None = None
     corrected_text = raw_text
     summary_md = "_LLM aşaması kapalı._"
     cards_md = "_LLM aşaması kapalı._"
-
-    llm_out = None
-corrected_text = raw_text
-summary_md = "_LLM aşaması kapalı._"
-cards_md = "_LLM aşaması kapalı._"
 
     if use_llm:
         if not resolved_key:
@@ -250,19 +304,27 @@ cards_md = "_LLM aşaması kapalı._"
 
     regions_json = json.dumps(all_regions, ensure_ascii=False, indent=2)
 
-pdf_path = export_note_to_pdf(
-    output_path=os.path.join("outputs", "ders_notu_raporu.pdf"),
-    corrected_text=corrected_text,
-    summary=(llm_out or {}).get("ozet", []),
-    flashcards=(llm_out or {}).get("kartlar", []),
-    formulas=all_formulas,
-    drawing_paths=drawing_paths,
-    meta={
-        "page_count": len(uploaded_files),
-        "detected_lang": last_lang,
-        "avg_confidence": overall_conf,
-    },
-)
+    # Sadece dijitalleştirilmiş içeriklerden estetik PDF oluştur
+    pdf_path: str | None = None
+    try:
+        pdf_path = export_note_to_pdf(
+            output_path=os.path.join("outputs", "ders_notu_raporu.pdf"),
+            corrected_text=corrected_text,
+            summary=(llm_out or {}).get("ozet", []),
+            flashcards=(llm_out or {}).get("kartlar", []),
+            formulas=all_formulas,
+            drawing_items=drawing_items,
+            meta={
+                "page_count": len(white_bgs_rgb),
+                "detected_lang": last_lang,
+                "avg_confidence": overall_conf,
+            },
+        )
+    except Exception as exc:
+        meta_md += f"\n\n⚠ **PDF Üretim Hatası:** `{exc}`"
+
+    svg_preview_html = _build_svg_preview_html(drawing_items)
+
     return (
         white_bgs_rgb,
         scanner_imgs,
@@ -279,6 +341,7 @@ pdf_path = export_note_to_pdf(
         cards_md,
         drawing_paths,
         pdf_path,
+        svg_preview_html,
     )
 
 
@@ -295,7 +358,8 @@ def build_demo() -> gr.Blocks:
     with gr.Blocks(title="Ders Notu Tarayıcı — Bonuslu") as demo:
         gr.Markdown(
             "# Ders Notu Tarayıcı\n"
-            "OpenCV temizleme + Deskew + PaddleOCR 3.x + Bölge Ayrıştırma + Formül-LaTeX (Güven Skorlu) + Çok Sayfalı Çizim Gömme + Gemini LLM."
+            "OpenCV temizleme + Deskew + PaddleOCR 3.x + Bölge Ayrıştırma + Formül-LaTeX "
+            "+ Vektörel SVG Grafik + Gemini LLM + WeasyPrint PDF Raporu."
         )
 
         with gr.Row():
@@ -309,6 +373,10 @@ def build_demo() -> gr.Blocks:
                 is_grid = gr.Checkbox(value=False, label="Kareli Defter")
                 bg_thresh = gr.Slider(170, 240, value=210, step=5, label="bg_threshold")
                 use_llm = gr.Checkbox(value=True, label="LLM Düzeltme + Özet + 5 Kart")
+                vectorize_graphs = gr.Checkbox(
+                    value=False,
+                    label="Grafikleri Vektörel SVG Olarak Baştan Çiz (Opsiyonel)",
+                )
                 api_key_box = gr.Textbox(label="Gemini API Anahtarı", type="password")
                 run_btn = gr.Button("Not(lar)ı Tara ve İşle", variant="primary")
 
@@ -316,37 +384,63 @@ def build_demo() -> gr.Blocks:
                 meta_output = gr.Markdown()
 
                 with gr.Tabs():
-                    with gr.Tab("Temizlenmiş Görseller"):
-                        with gr.Row():
-                            out_white = gr.Gallery(label="1. Temiz Beyaz (Tüm Sayfalar)", columns=2)
-                            out_scanner = gr.Gallery(label="2. Tarayıcı S/B (Tüm Sayfalar)", columns=2)
-                        with gr.Row():
-                            out_annotated = gr.Gallery(label="3. OCR Kutuları (Tüm Sayfalar)", columns=2)
-                            out_transparent_file = gr.File(label="Şeffaf PNG (İlk Sayfa)")
+                    with gr.Tab("PDF ve SVG Çıktı"):
+                        out_pdf_file = gr.File(label="Derli Toplu PDF Raporunu İndir")
+                        gr.Markdown("### Vektörel SVG Grafikler")
+                        out_svg_preview = gr.HTML()
 
-                    with gr.Tab("Bölge Ayrıştırma"):
-                        out_layout_img = gr.Gallery(label="Tespit Edilen Bölgeler (Tüm Sayfalar)", columns=2)
-                        out_regions_json = gr.Code(label="Bölge Listesi (JSON - Tüm Sayfalar)", language="json")
-
-                    with gr.Tab("Formüller (LaTeX)"):
-                        out_latex_box = gr.Textbox(label="Düzenlenebilir LaTeX", lines=10)
-                        out_latex_preview = gr.Markdown()
-                        out_latex_box.change(fn=_render_latex_edit, inputs=out_latex_box, outputs=out_latex_preview)
+                    with gr.Tab("Özet ve 5 Kart"):
+                        out_summary = gr.Markdown()
+                        out_cards = gr.Markdown()
+                        out_gallery = gr.Gallery(label="Temiz Çizimler (Tüm Sayfalar)", columns=3)
 
                     with gr.Tab("Metin Karşılaştırma"):
                         with gr.Row():
                             out_raw_text = gr.Textbox(label="Ham OCR (Birleşik)", lines=14)
                             out_corrected_text = gr.Textbox(label="Düzeltilmiş Metin", lines=14)
 
-                    with gr.Tab("Özet ve 5 Kart"):
-                        out_summary = gr.Markdown()
-                        out_cards = gr.Markdown()
-                        out_gallery = gr.Gallery(label="Temiz Çizimler (Tüm Sayfalar)", columns=3)
-                        out_pdf_file = gr.File(label="Derli Toplu PDF Raporunu İndir")
+                    with gr.Tab("Formüller (LaTeX)"):
+                        out_latex_box = gr.Textbox(label="Düzenlenebilir LaTeX", lines=10)
+                        out_latex_preview = gr.Markdown()
+                        out_latex_box.change(
+                            fn=_render_latex_edit,
+                            inputs=out_latex_box,
+                            outputs=out_latex_preview,
+                        )
+
+                    with gr.Tab("Bölge Ayrıştırma"):
+                        out_layout_img = gr.Gallery(
+                            label="Tespit Edilen Bölgeler (Tüm Sayfalar)", columns=2
+                        )
+                        out_regions_json = gr.Code(
+                            label="Bölge Listesi (JSON - Tüm Sayfalar)", language="json"
+                        )
+
+                    with gr.Tab("Temizlenmiş Görseller"):
+                        with gr.Row():
+                            out_white = gr.Gallery(
+                                label="1. Temiz Beyaz (Tüm Sayfalar)", columns=2
+                            )
+                            out_scanner = gr.Gallery(
+                                label="2. Tarayıcı S/B (Tüm Sayfalar)", columns=2
+                            )
+                        with gr.Row():
+                            out_annotated = gr.Gallery(
+                                label="3. OCR Kutuları (Tüm Sayfalar)", columns=2
+                            )
+                            out_transparent_file = gr.File(label="Şeffaf PNG (İlk Sayfa)")
 
         run_btn.click(
             fn=process_note,
-            inputs=[input_files, ocr_lang, is_grid, bg_thresh, use_llm, api_key_box],
+            inputs=[
+                input_files,
+                ocr_lang,
+                is_grid,
+                bg_thresh,
+                use_llm,
+                vectorize_graphs,
+                api_key_box,
+            ],
             outputs=[
                 out_white,
                 out_scanner,
@@ -363,6 +457,7 @@ def build_demo() -> gr.Blocks:
                 out_cards,
                 out_gallery,
                 out_pdf_file,
+                out_svg_preview,
             ],
         )
 
