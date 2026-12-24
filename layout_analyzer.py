@@ -4,7 +4,9 @@ import re
 import cv2
 import numpy as np
 
-_MATH_PATTERN = re.compile(r"[=+\-*/^_<>∑∫√∂∇≈≠≤≥]|\\frac|\\int|\\sum|\\lim|sin|cos|tan|dx|dt|dA")
+_MATH_PATTERN = re.compile(
+    r"[=+\-*/^_<>∑∫√∂∇≈≠≤≥]|\\frac|\\int|\\sum|\\lim|sin|cos|tan|dx|dt|dA"
+)
 
 
 def detect_regions_opencv(
@@ -30,13 +32,15 @@ def detect_regions_opencv(
     for b in (ocr_blocks or []):
         pts = np.array(b.get("bbox", []), dtype=np.float32)
         if pts.size:
-            ocr_boxes.append((
-                float(np.min(pts[:, 0])),
-                float(np.min(pts[:, 1])),
-                float(np.max(pts[:, 0])),
-                float(np.max(pts[:, 1])),
-                str(b.get("text", "")),
-            ))
+            ocr_boxes.append(
+                (
+                    float(np.min(pts[:, 0])),
+                    float(np.min(pts[:, 1])),
+                    float(np.max(pts[:, 0])),
+                    float(np.max(pts[:, 1])),
+                    str(b.get("text", "")),
+                )
+            )
 
     regions: list[dict] = []
     min_area = (h * w) * 0.006
@@ -53,7 +57,7 @@ def detect_regions_opencv(
         roi = binary[y1:y2, x1:x2]
         ink_ratio = float(np.mean(roi > 0))
 
-overlap_texts: list[str] = []
+        overlap_texts: list[str] = []
         overlap_area = 0.0
         for ox1, oy1, ox2, oy2, otxt in ocr_boxes:
             ix1, iy1 = max(x1, ox1), max(y1, oy1)
@@ -68,7 +72,7 @@ overlap_texts: list[str] = []
         text_area_ratio = overlap_area / max(float(cw * ch), 1.0)
         total_chars = sum(len(t.strip()) for t in overlap_texts)
 
-        touches_border = (x1 <= 4 or y1 <= 4 or x2 >= w - 4 or y2 >= h - 4)
+        touches_border = x1 <= 4 or y1 <= 4 or x2 >= w - 4 or y2 >= h - 4
 
         is_labeled_graph = (
             not touches_border
@@ -90,11 +94,13 @@ overlap_texts: list[str] = []
         else:
             rtype = "text"
 
-        regions.append({
-            "type": rtype,
-            "bbox": [x1, y1, x2, y2],
-            "score": round(ink_ratio, 3),
-        })
+        regions.append(
+            {
+                "type": rtype,
+                "bbox": [x1, y1, x2, y2],
+                "score": round(ink_ratio, 3),
+            }
+        )
 
     regions.sort(key=lambda r: (r["bbox"][1], r["bbox"][0]))
     return regions
@@ -127,4 +133,4 @@ def analyze_layout(
             2,
         )
 
-    return regions, vis 
+    return regions, vis
