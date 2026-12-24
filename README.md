@@ -4,16 +4,17 @@ El yazısı defter fotoğraflarını doğrudan bir LLM'e göndermek yerine gör�
 
 ## Mimari ve İşleme Hattı (Pipeline)
 
-1. **Çözünürlük Normalizasyonu & Sayfa Tespiti (`vision_ocr.py`):**
-   - Görüntüler en-boy oranı korunarak en fazla `1800 px` genişliğe ölçeklenir.
-   - Geçici bulanık kopyada `Canny` + `findContours` ile 4 köşe tespit edilirse perspektif düzeltilir (`warpPerspective`).
-   - 4 köşe kadrajda görünmüyorsa CIELAB `L` kanalı ve Otsu tabanlı **`auto_crop_paper`** devreye girer; koyu masa/arka plan kırpılırken sayfadaki diyagramlar korunur.
+1. **Çözünürlük Normalizasyonu, Akıllı Polarite & Güvenli Sayfa Tespiti (`image_enhancer.py`, `vision_ocr.py`):**
+   - Akıllı koyu zemin tespiti (`is_dark_background_smart`) koyu masa üstündeki beyaz kağıdı yanlışlıkla ters çevirmez; yalnızca gerçek kara tahta / dark mode notlarını çevirir.
+   - Adaptif Canny + kırık kenar kapama + dışbükeylik/alan/iç açı doğrulamasıyla (`detect_and_warp_safe`) iç diyagram kutularının sayfa sanılıp kırpılması önlenir.
+   - 4 köşe görünmüyorsa ölçeklenmiş maskeyle hızlı **`auto_crop_paper`** çalışır; ardından OpenCV 4.5+ açı belirsizliğinden bağımsız **yatay projeksiyon profili eğim düzeltmesi** (`deskew_image_accurate`) uygulanır.
 
-2. **Çarpımsal Gölge Temizleme, Kenar Kırpma & Mürekkep Korumalı Çizgi Silme:**
-   - Fiziksel aydınlatma-yansıma modeli ($I = R \cdot L$) üzerinden `dilate + medianBlur` ile aydınlatma yüzeyi çıkarılır ve `cv2.divide` ile gölgeler temizlenir.
-   - Sayfa kenarındaki koyu çerçeve ve tarama parazitleri `border_trim_ratio` ile içe doğru kırpılır; alfa kanalının dış çerçevesi sıfırlanır.
-   - Koyu mürekkep pikselleri (`gray < 155`) korunarak yalnızca boş kağıttaki yatay/dikey defter çizgileri morfolojik açma (`MORPH_OPEN`) ile silinir.
-   - Tek geçişte 3 çıktı üretilir: `white_bg` (OCR girdisi), `scanner_image` (siyah-beyaz tarayıcı çıktısı) ve `transparent_bgra` (çizim kırpma ve gömme için şeffaf PNG).
+2. **Çok Ölçekli Gölge Temizleme, Renkli Mürekkep Koruması & Hibrit Sauvola/Wolf Siyah-Beyaz Sistemi:**
+   - Geniş eliptik `MORPH_CLOSE` + Gaussian aydınlatma tahmini (`normalize_illumination`) kalın başlık ve dolu şekillerde oyulma/hale oluşturmadan ağır gölgeyi ve sarı ışık tonunu temizler.
+   - `compute_ink_gray` renkli kalemleri (kırmızı, açık mavi, yeşil, turkuaz) solmadan korur.
+   - **S/B Tarayıcı Motoru (`hybrid_scanner_binarize`):** Varsayılan **Hibrit Çok Ölçekli Sauvola** (ince + geniş pencere + koyu mürekkep çekirdeği + beyaz kağıt koruması + Türkçe nokta korumalı gürültü temizleme); ayrıca `sauvola`, `wolf` (soluk kurşun kalem) ve `otsu_local` seçenekleri desteklenir.
+   - `remove_notebook_lines_smart` çizgi geometrisini kontrol ederek kısa grafik eksenlerini ve kesişen soluk/koyu mürekkebi korur.
+   - Tek geçişte 3 çıktı (`white_bg`, `scanner_image`, `transparent_bgra`) ve bulanıklık/kontrast kalite tanılaması (`assess_image_quality`) üretilir.
 
 3. **Metin Okuma & Dil Algılama:**
    - **PaddleOCR 3.x** (`.predict()`, `enable_mkldnn=False`, `text_det_unclip_ratio=1.7`) ile metin kutuları çıkarılır ve medyan satır yüksekliğine göre dinamik olarak okuma sırasına dizilir.

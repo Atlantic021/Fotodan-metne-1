@@ -21,12 +21,18 @@ def run_pipeline(
     do_correct: bool = True,
     do_summary: bool = True,
     do_cards: bool = True,
+    binarization_method: str = "hybrid",
+    binarization_k: float = 0.20,
+    polarity_mode: str = "auto",
 ) -> dict:
     """Görüntü temizleme, OCR, dil algılama ve bütçe kontrollü LLM aşamalarını çalıştırır."""
     pipeline = NotebookVisionPipeline(
         lang=lang,
         remove_horizontal_lines=True,
         remove_vertical_lines=remove_vertical_lines,
+        binarization_method=binarization_method,
+        binarization_k=binarization_k,
+        polarity_mode=polarity_mode,
     )
     vision_out = pipeline.process(image_path)
 
@@ -61,6 +67,24 @@ def main() -> None:
         "--kareli",
         action="store_true",
         help="Kareli defter için dikey çizgi temizlemeyi de açar",
+    )
+    parser.add_argument(
+        "--bw-method",
+        choices=["hybrid", "sauvola", "wolf", "otsu_local"],
+        default="hybrid",
+        help="Siyah-beyaz eşikleme yöntemi (varsayılan: hybrid)",
+    )
+    parser.add_argument(
+        "--bw-k",
+        type=float,
+        default=0.20,
+        help="S/B mürekkep hassasiyet katsayısı k (düşük: soluk kalemleri daha çok tutar)",
+    )
+    parser.add_argument(
+        "--polarity",
+        choices=["auto", "light", "dark"],
+        default="auto",
+        help="Sayfa polaritesi: auto (akıllı algılama), light, dark (tahta/koyu tema)",
     )
     parser.add_argument(
         "--no-llm",
@@ -106,6 +130,9 @@ def main() -> None:
         provider=args.provider,
         do_summary=not args.no_summary,
         do_cards=not args.no_cards,
+        binarization_method=args.bw_method,
+        binarization_k=args.bw_k,
+        polarity_mode=args.polarity,
     )
 
     vision = res["vision"]

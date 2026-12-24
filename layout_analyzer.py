@@ -4,6 +4,8 @@ import re
 import cv2
 import numpy as np
 
+from image_enhancer import hybrid_scanner_binarize
+
 _STRONG_MATH_PATTERN = re.compile(
     r"[=∑∫√∂∇≈≠≤≥^_]|\\(?:frac|int|sum|lim|sqrt)|\b(?:sin|cos|tan|cot|sec|csc|log|ln|lim|dx|dy|dt|dA)\b"
 )
@@ -32,10 +34,10 @@ def detect_regions_opencv(
     Sayfayı 'text', 'formula' ve 'drawing' bölgelerine ayırır.
     """
     h, w = white_bg_bgr.shape[:2]
-    gray = cv2.cvtColor(white_bg_bgr, cv2.COLOR_BGR2GRAY)
-    binary = cv2.adaptiveThreshold(
-        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 15
+    scanner = hybrid_scanner_binarize(
+        white_bg_bgr, method="hybrid", k=0.20, despeckle=True
     )
+    binary = (scanner == 0).astype(np.uint8) * 255
 
     kernel = cv2.getStructuringElement(
         cv2.MORPH_RECT, (max(25, w // 45), max(14, h // 65))

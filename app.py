@@ -25,6 +25,9 @@ def get_pipeline(
     lang: str,
     remove_vertical_lines: bool,
     bg_threshold: int,
+    binarization_method: str = "hybrid",
+    binarization_k: float = 0.20,
+    polarity_mode: str = "auto",
 ) -> NotebookVisionPipeline:
     if lang not in _PIPELINE_CACHE:
         _PIPELINE_CACHE[lang] = NotebookVisionPipeline(
@@ -32,10 +35,16 @@ def get_pipeline(
             remove_horizontal_lines=True,
             remove_vertical_lines=remove_vertical_lines,
             bg_threshold=bg_threshold,
+            binarization_method=binarization_method,
+            binarization_k=binarization_k,
+            polarity_mode=polarity_mode,
         )
     pipeline = _PIPELINE_CACHE[lang]
     pipeline.remove_vertical_lines = remove_vertical_lines
     pipeline.bg_threshold = int(bg_threshold)
+    pipeline.binarization_method = str(binarization_method or "hybrid")
+    pipeline.binarization_k = float(binarization_k)
+    pipeline.polarity_mode = str(polarity_mode or "auto")
     return pipeline
 
 
@@ -152,6 +161,9 @@ def process_note(
     do_summary: bool = True,
     do_cards: bool = True,
     ai_svg_redraw: bool = False,
+    bw_method: str = "hybrid",
+    bw_k: float = 0.20,
+    polarity_mode: str = "auto",
 ):
     if not uploaded_files:
         raise gr.Error("Lütfen en az bir ders notu fotoğrafı yükleyin.")
@@ -159,7 +171,14 @@ def process_note(
     if not isinstance(uploaded_files, list):
         uploaded_files = [uploaded_files]
 
-    pipeline = get_pipeline(ocr_lang, is_grid_notebook, bg_threshold)
+    pipeline = get_pipeline(
+        ocr_lang,
+        is_grid_notebook,
+        bg_threshold,
+        binarization_method=bw_method,
+        binarization_k=bw_k,
+        polarity_mode=polarity_mode,
+    )
     resolved_key = (api_key_input or "").strip() or os.getenv("GEMINI_API_KEY")
 
     tracker = RunUsageTracker(api_mode=api_mode, use_cache=bool(use_cache))
@@ -311,7 +330,12 @@ def process_note(
         total_lines += meta.get("line_count", 0)
         avg_confs.append(meta.get("avg_confidence", 0.0))
         skew_deg = meta.get("skew_deg", 0.0)
-        meta_lines.append(f"Sayfa {page_idx}: eğim `{skew_deg}°`")
+        bw_used = meta.get("binarization_method", bw_method)
+        q_warnings = meta.get("quality_warnings") or []
+        page_meta = f"Sayfa {page_idx}: eğim `{skew_deg}°`, S/B `{bw_used}`"
+        if q_warnings:
+            page_meta += " (⚠ " + "; ".join(q_warnings) + ")"
+        meta_lines.append(page_meta)
 
     if not white_bgs_rgb:
         raise gr.Error("Yüklenen görseller okunamadı.")
@@ -496,6 +520,33 @@ def build_demo() -> gr.Blocks:
                 ocr_lang = gr.Dropdown(choices=["tr", "en"], value="tr", label="OCR Dil Modeli")
                 is_grid = gr.Checkbox(value=False, label="Kareli Defter")
                 bg_thresh = gr.Slider(170, 240, value=210, step=5, label="bg_threshold")
+                with gr.Accordion("Görüntü İşleme & Siyah-Beyaz Ayarları", open=False):
+                    bw_method = gr.Dropdown(
+                        choices=[
+                            ("Hibrit Çok Ölçekli Sauvola (Önerilen)", "hybrid"),
+                            ("Sauvola (Dengeli)", "sauvola"),
+                            ("Wolf-Jolion (Soluk Kurşun Kalem)", "wolf"),
+                            ("Yerel Otsu (Yüksek Kontrast)", "otsu_local"),
+                        ],
+                        value="hybrid",
+                        label="Siyah-Beyaz Yöntemi",
+                    )
+                    bw_k = gr.Slider(
+                        0.08,
+                        0.40,
+                        value=0.20,
+                        step=0.02,
+                        label="S/B Mürekkep Hassasiyeti (k — düşük: daha koyu/soluk kalem)",
+                    )
+                    polarity_mode = gr.Dropdown(
+                        choices=[
+                            ("Otomatik", "auto"),
+                            ("Açık Kağıt", "light"),
+                            ("Koyu Zemin / Tahta", "dark"),
+                        ],
+                        value="auto",
+                        label="Sayfa Polaritesi",
+                    )
                 api_mode = gr.Radio(
                     choices=[
                         ("Ekonomik — En fazla 1 API çağrısı (Önerilen)", "eco"),
@@ -605,6 +656,9 @@ def build_demo() -> gr.Blocks:
                 do_summary,
                 do_cards,
                 ai_svg_redraw,
+                bw_method,
+                bw_k,
+                polarity_mode,
             ],
             outputs=[
                 out_white,

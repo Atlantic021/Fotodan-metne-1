@@ -15,6 +15,7 @@ from api_manager import (
     get_gemini_client,
     is_quota_or_auth_error,
 )
+from image_enhancer import hybrid_scanner_binarize
 
 try:
     from google import genai
@@ -159,15 +160,8 @@ def _trace_drawing_to_svg_opencv(crop_bgr: np.ndarray) -> str:
     Küçük toz gürültülerini temizler, sıkı viewBox kırpması yapar ve fill-rule="evenodd"
     ile iç içe konturların (çember, eksen kutuları vb.) içi dolu blok olmasını önler.
     """
-    gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-    binary = (gray < 205).astype(np.uint8) * 255
-
-    # Küçük gürültü noktalarını temizle
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
-    clean_bin = binary.copy()
-    for i in range(1, num_labels):
-        if stats[i, cv2.CC_STAT_AREA] < 6:
-            clean_bin[labels == i] = 0
+    scanner = hybrid_scanner_binarize(crop_bgr, method="hybrid", k=0.18, despeckle=True)
+    clean_bin = (scanner == 0).astype(np.uint8) * 255
 
     coords = cv2.findNonZero(clean_bin)
     if coords is None:
