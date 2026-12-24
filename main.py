@@ -4,8 +4,13 @@ import argparse
 import os
 import cv2
 
-from api_manager import APICache, RunUsageTracker
-from llm_processor import postprocess_unified
+from api_manager import (
+    APICache,
+    RunUsageTracker,
+    resolve_default_api_mode,
+    resolve_default_cache_enabled,
+)
+from llm_processor import is_ollama_configured, postprocess_unified
 from vision_ocr import NotebookVisionPipeline
 
 
@@ -42,6 +47,7 @@ def run_pipeline(
     llm_out = None
     if use_llm:
         allow_api = tracker.api_mode != "offline"
+        ollama_active = is_ollama_configured(provider)
         llm_out = postprocess_unified(
             raw_text=vision_out["full_text"],
             detected_lang=vision_out["meta"].get("detected_lang", "unknown"),
@@ -50,7 +56,7 @@ def run_pipeline(
             provider_preference=provider,
             do_correct=do_correct,
             do_summary=do_summary,
-            do_cards=do_cards and allow_api,
+            do_cards=do_cards and (allow_api or ollama_active),
             usage=tracker,
             cache=cache,
             allow_api=allow_api,
@@ -94,7 +100,7 @@ def main() -> None:
     parser.add_argument(
         "--api-mode",
         choices=["offline", "eco", "quality"],
-        default="eco",
+        default=resolve_default_api_mode(),
         help="API kullanım modu: offline (0 API), eco (en fazla 1 API), quality (çoklu API)",
     )
     parser.add_argument(
@@ -126,7 +132,7 @@ def main() -> None:
         remove_vertical_lines=args.kareli,
         use_llm=not args.no_llm,
         api_mode=args.api_mode,
-        use_cache=not args.no_cache,
+        use_cache=resolve_default_cache_enabled() and not args.no_cache,
         provider=args.provider,
         do_summary=not args.no_summary,
         do_cards=not args.no_cards,
@@ -159,8 +165,8 @@ def main() -> None:
 
         print("\n=== 5 ÇALIŞMA KARTI ===")
         for i, kart in enumerate(llm["kartlar"], 1):
-            print(f"{i}. Soru: {kart['soru']}")
-            print(f"   Cevap: {kart['cevap']}")
+            print(f"{i}. Soru: {kart.get('soru', '')}")
+            print(f"   Cevap: {kart.get('cevap', '')}")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ import re
 import cv2
 import numpy as np
 
-from image_enhancer import compute_ink_gray, despeckle_binary_preserve_diacritics
+from image_enhancer import compute_ink_gray, despeckle_binary_preserve_diacritics, imread_unicode
 
 try:
     import matplotlib
@@ -38,7 +38,7 @@ def enhance_drawing_for_pdf(image_path: str) -> str:
     if not image_path or not os.path.exists(image_path):
         return ""
 
-    img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    img = imread_unicode(image_path, cv2.IMREAD_UNCHANGED)
     if img is None or img.size == 0:
         return ""
 
@@ -124,6 +124,8 @@ def _sanitize_latex_for_mathtext(latex: str) -> str | None:
 
 def render_latex_to_data_uri(latex: str) -> str | None:
     """LaTeX ifadesini 240 DPI şeffaf PNG veri URI'sine çevirir; başarısızsa None döndürür."""
+    if plt is None:
+        return None
     sanitized = _sanitize_latex_for_mathtext(latex)
     if not sanitized:
         return None
@@ -533,6 +535,10 @@ def export_note_to_pdf(
 </html>
 """
 
+    if HTML is None:
+        raise RuntimeError(
+            "weasyprint kurulu değil; PDF üretmek için `pip install weasyprint` çalıştırın."
+        )
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     HTML(string=html_doc).write_pdf(output_path)
     return output_path

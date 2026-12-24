@@ -15,7 +15,7 @@ from api_manager import (
     get_gemini_client,
     is_quota_or_auth_error,
 )
-from image_enhancer import hybrid_scanner_binarize
+from image_enhancer import compute_ink_gray, hybrid_scanner_binarize
 
 try:
     from google import genai
@@ -73,8 +73,8 @@ def _prepare_clean_crop(crop_bgr: np.ndarray) -> np.ndarray:
     else:
         bgr = crop_bgr.copy()
 
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    bgr[gray >= 235] = (255, 255, 255)
+    ink_gray = compute_ink_gray(bgr)
+    bgr[ink_gray >= 235] = (255, 255, 255)
     return bgr
 
 

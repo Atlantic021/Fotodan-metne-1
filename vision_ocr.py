@@ -12,6 +12,7 @@ from image_enhancer import (
     deskew_image_accurate,
     detect_and_warp_safe,
     hybrid_scanner_binarize,
+    imread_unicode,
     is_dark_background_smart,
     normalize_illumination,
     normalize_polarity_smart,
@@ -377,7 +378,7 @@ class NotebookVisionPipeline:
         }
 
     def process(self, image_path: str) -> dict:
-        img = cv2.imread(image_path)
+        img = imread_unicode(image_path)
         if img is None:
             raise FileNotFoundError(f"Görsel okunamadı: {image_path}")
         return self.process_image(img)

@@ -21,6 +21,12 @@ try:
 except Exception:
     genai = None  # type: ignore[assignment]
 
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 
 DEFAULT_CACHE_TTL_SECONDS = 86400 * 30
 _GEMINI_CLIENTS: dict[str, Any] = {}
@@ -35,6 +41,16 @@ _MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "ollama": (0.0, 0.0),
     "groq": (0.0, 0.0),
 }
+
+
+def resolve_default_api_mode() -> str:
+    mode = (os.getenv("API_MODE") or "eco").strip().lower()
+    return mode if mode in {"offline", "eco", "quality"} else "eco"
+
+
+def resolve_default_cache_enabled() -> bool:
+    raw = (os.getenv("API_CACHE_ENABLED") or "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
 
 
 def resolve_default_max_calls(api_mode: str) -> int:

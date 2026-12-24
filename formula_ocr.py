@@ -114,6 +114,16 @@ def _to_bgr_array(img: np.ndarray | Image.Image) -> np.ndarray:
     if isinstance(img, Image.Image):
         rgb = np.array(img.convert("RGB"))
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    return _ensure_bgr_3ch(img)
+
+
+def _ensure_bgr_3ch(img: np.ndarray) -> np.ndarray:
+    """2D gri veya 4-kanallı BGRA girdiyi beyaz zemin üzerinde 3-kanallı BGR'ye dönüştürür."""
+    if img.ndim == 2:
+        return cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    if img.ndim == 3 and img.shape[2] == 4:
+        alpha = img[:, :, 3:4].astype(np.float32) / 255.0
+        return (img[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
     return img
 
 
@@ -236,6 +246,7 @@ def extract_formula_with_candidates(
     if crop_bgr is None or crop_bgr.size == 0:
         return _format_result([], review_threshold, needs_api_batch=False, cached=False)
 
+    crop_bgr = _ensure_bgr_3ch(crop_bgr)
     candidates: list[FormulaCandidate] = []
 
     # Tier 0: Yerel OCR-to-LaTeX

@@ -1,7 +1,22 @@
 from __future__ import annotations
 
+import os
+
 import cv2
 import numpy as np
+
+
+def imread_unicode(path: str, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | None:
+    """Windows dahil tüm sistemlerde Türkçe/Unicode dosya yollarını güvenle okur."""
+    if not path or not os.path.exists(path):
+        return None
+    try:
+        data = np.fromfile(path, dtype=np.uint8)
+        if data.size == 0:
+            return None
+        return cv2.imdecode(data, flags)
+    except Exception:
+        return None
 
 
 def _make_odd(val: int, minimum: int = 3) -> int:
@@ -116,6 +131,9 @@ def normalize_illumination(img_bgr: np.ndarray, target_width: int = 280) -> np.n
         return img_bgr
     if img_bgr.ndim == 2:
         bgr = cv2.cvtColor(img_bgr, cv2.COLOR_GRAY2BGR)
+    elif img_bgr.ndim == 3 and img_bgr.shape[2] == 4:
+        alpha = img_bgr[:, :, 3:4].astype(np.float32) / 255.0
+        bgr = (img_bgr[:, :, :3].astype(np.float32) * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
     else:
         bgr = img_bgr
 
@@ -342,7 +360,7 @@ def estimate_skew_angle_projection(bgr: np.ndarray, max_angle: float = 12.0) -> 
         small = inner
 
     # Hızlı Otsu + yerel temizleme ile ikili metin maskesi (mürekkep=255)
-    norm = normalize_illumination(small, target_width=450)
+    norm = normalize_illumination(small)
     norm_gray = cv2.cvtColor(norm, cv2.COLOR_BGR2GRAY)
     otsu_t, _ = cv2.threshold(norm_gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     text_mask = (norm_gray < min(215.0, float(otsu_t) * 0.96)).astype(np.uint8) * 255
@@ -585,7 +603,15 @@ def build_clean_white_and_alpha(
     Kenar koruyucu bilateral filtre + scanner_binary rehberli yumuşak geçişli alfa kanalı.
     Kağıt zemini saf (255,255,255) kalırken soluk/renkli mürekkep OCR için korunur.
     """
-    ink_gray = compute_ink_gray(lineless_bgr)
+    if lineless_bgr.ndim == 2:
+        bgr = cv2.cvtColor(lineless_bgr, cv2.COLOR_GRAY2BGR)
+    elif lineless_bgr.ndim == 3 and lineless_bgr.shape[2] == 4:
+        a = lineless_bgr[:, :, 3:4].astype(np.float32) / 255.0
+        bgr = (lineless_bgr[:, :, :3].astype(np.float32) * a + 255.0 * (1.0 - a)).astype(np.uint8)
+    else:
+        bgr = lineless_bgr
+
+    ink_gray = compute_ink_gray(bgr)
     smooth = cv2.bilateralFilter(ink_gray, d=5, sigmaColor=18, sigmaSpace=18)
 
     bg_t = max(float(bg_threshold), 1.0)
@@ -609,7 +635,7 @@ def build_clean_white_and_alpha(
 
     alpha_norm = (alpha.astype(np.float32) / 255.0)[:, :, None]
     white_bg = (
-        lineless_bgr.astype(np.float32) * alpha_norm + 255.0 * (1.0 - alpha_norm)
+        bgr.astype(np.float32) * alpha_norm + 255.0 * (1.0 - alpha_norm)
     ).astype(np.uint8)
 
     # Yalnızca mürekkep piksellerinde hafif unsharp mask (zemin saf 255 kalır)
@@ -618,7 +644,7 @@ def build_clean_white_and_alpha(
     ink_region = alpha > 0
     white_bg[ink_region] = sharpened[ink_region]
 
-    b, g, r = cv2.split(lineless_bgr)
+    b, g, r = cv2.split(bgr)
     transparent_bgra = cv2.merge([b, g, r, alpha])
     return white_bg, transparent_bgra
 

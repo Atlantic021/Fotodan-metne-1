@@ -10,11 +10,23 @@ import cv2
 import gradio as gr
 import numpy as np
 
-from api_manager import APICache, RunUsageTracker, compress_crop_for_vision
+from api_manager import (
+    APICache,
+    RunUsageTracker,
+    compress_crop_for_vision,
+    resolve_default_api_mode,
+    resolve_default_cache_enabled,
+)
 from formula_ocr import extract_formula_with_candidates
 from graph_vectorizer import vectorize_drawing_to_svg
+from image_enhancer import imread_unicode
 from layout_analyzer import analyze_layout
-from llm_processor import clean_ocr_text_locally, has_any_llm_backend, postprocess_unified
+from llm_processor import (
+    clean_ocr_text_locally,
+    has_any_llm_backend,
+    is_ollama_configured,
+    postprocess_unified,
+)
 from pdf_exporter import export_note_to_pdf
 from vision_ocr import NotebookVisionPipeline
 
@@ -213,7 +225,7 @@ def process_note(
 
     for page_idx, file_obj in enumerate(uploaded_files, start=1):
         file_path = file_obj.name if hasattr(file_obj, "name") else str(file_obj)
-        image_bgr = cv2.imread(file_path)
+        image_bgr = imread_unicode(file_path)
         if image_bgr is None:
             continue
 
@@ -349,9 +361,10 @@ def process_note(
     cards_md = "_LLM aşaması kapalı._"
 
     backend_ready = has_any_llm_backend(resolved_key, llm_provider)
+    ollama_active = is_ollama_configured(llm_provider)
 
     if use_llm:
-        if not allow_cloud_api and llm_provider != "ollama":
+        if not allow_cloud_api and not ollama_active:
             try:
                 llm_out = postprocess_unified(
                     raw_text=raw_text,
@@ -425,7 +438,8 @@ def process_note(
 
     # Birleştirilmiş çağrıdan dönen formülleri ilgili kayıtlara yaz
     if llm_out:
-        batch_engine = "gemini-batch" if not llm_out.get("cached") else "gemini-batch-cache"
+        prov_base = str(llm_out.get("provider") or "llm").split(":")[0]
+        batch_engine = f"{prov_base}-batch-cache" if llm_out.get("cached") else f"{prov_base}-batch"
         for f_item in llm_out.get("formuller", []):
             fid = str(f_item.get("id") or "")
             tex = str(f_item.get("latex") or "").strip()
@@ -553,7 +567,7 @@ def build_demo() -> gr.Blocks:
                         ("Çevrimdışı — 0 API çağrısı (Tamamen Yerel)", "offline"),
                         ("Yüksek Kalite — Kontrollü Çoklu API", "quality"),
                     ],
-                    value="eco",
+                    value=resolve_default_api_mode(),
                     label="API Kullanım Modu",
                 )
                 llm_provider = gr.Dropdown(
@@ -566,7 +580,10 @@ def build_demo() -> gr.Blocks:
                     value="auto",
                     label="LLM Sağlayıcı Tercihi",
                 )
-                use_cache = gr.Checkbox(value=True, label="Önbellek Kullan (Aynı notta 0 API)")
+                use_cache = gr.Checkbox(
+                    value=resolve_default_cache_enabled(),
+                    label="Önbellek Kullan (Aynı notta 0 API)",
+                )
                 use_llm = gr.Checkbox(value=True, label="LLM Düzeltme + Özet + 5 Kart")
                 vectorize_graphs = gr.Checkbox(
                     value=False,

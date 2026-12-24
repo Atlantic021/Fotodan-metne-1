@@ -195,7 +195,8 @@ def _safe_parse_json(raw_text: str) -> dict:
     raise ValueError(f"Geçerli JSON ayrıştırılamadı: {cleaned[:160]}")
 
 
-def _is_ollama_configured(provider_preference: str = "auto") -> bool:
+def is_ollama_configured(provider_preference: str = "auto") -> bool:
+    """Yerel Ollama arka ucunun seçili veya ortam değişkeniyle tanımlı olup olmadığını döndürür."""
     pref = (provider_preference or "auto").strip().lower()
     if pref == "ollama":
         return True
@@ -204,13 +205,17 @@ def _is_ollama_configured(provider_preference: str = "auto") -> bool:
     return bool((os.getenv("OLLAMA_BASE_URL") or "").strip())
 
 
+def _is_ollama_configured(provider_preference: str = "auto") -> bool:
+    return is_ollama_configured(provider_preference)
+
+
 def has_any_llm_backend(
     api_key: str | None = None,
     provider_preference: str = "auto",
 ) -> bool:
     """Ollama, Gemini veya Groq'tan en az birinin kullanılabilir olup olmadığını döndürür."""
     pref = (provider_preference or "auto").strip().lower()
-    if _is_ollama_configured(pref):
+    if is_ollama_configured(pref):
         return True
     gemini_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
     groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
@@ -337,7 +342,10 @@ def _call_ollama(
             output_tokens=out_tok,
             count_toward_budget=False,
         )
-    content = resp.choices[0].message.content
+    choices = getattr(resp, "choices", None)
+    if not choices:
+        raise ValueError("LLM yanıtında choices boş.")
+    content = choices[0].message.content
     return (_safe_parse_json(content), f"ollama:{model_name}")
 
 
@@ -380,7 +388,10 @@ def _call_groq_fallback(
                 input_tokens=in_tok,
                 output_tokens=out_tok,
             )
-        content = resp.choices[0].message.content
+        choices = getattr(resp, "choices", None)
+        if not choices:
+            raise ValueError("LLM yanıtında choices boş.")
+        content = choices[0].message.content
         return (_safe_parse_json(content), f"groq:{model_name}")
     except Exception as exc:
         if usage is not None and is_quota_or_auth_error(exc):
@@ -542,6 +553,8 @@ def _compute_cache_key(
         "cards": bool(do_cards),
         "pref": (provider_preference or "auto").strip().lower(),
         "model": (os.getenv("GEMINI_MODEL") or model_name or "").strip(),
+        "groq_model": (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b").strip(),
+        "ollama_model": (os.getenv("OLLAMA_MODEL") or "qwen2.5:7b").strip(),
         "formulas": formula_hashes,
     }
     return APICache.make_hash("llm_unified_v2", payload)
@@ -700,16 +713,28 @@ def postprocess_unified(
             break
 
     if raw_response is None:
-        if not allow_api or (usage is not None and usage.blocked_by_budget > 0 and last_error is None):
+        if not allow_api:
+            return _offline_result(
+                cleaned,
+                detected_lang,
+                do_summary=do_summary,
+                provider_label="local-offline-fallback",
+            )
+        if usage is not None and usage.blocked_by_budget > 0 and last_error is None:
             return _offline_result(
                 cleaned,
                 detected_lang,
                 do_summary=do_summary,
                 provider_label="local-budget-fallback",
             )
+        err_detail = (
+            f"Son hata: {last_error}"
+            if last_error is not None
+            else f"Seçili sağlayıcı için API anahtarı veya SDK eksik (provider='{pref}')."
+        )
         raise RuntimeError(
             "Uygun LLM sağlayıcısına ulaşılamadı (Ollama / Gemini / Groq). "
-            f"Çevrimdışı mod için api_mode='offline' seçin. Son hata: {last_error}"
+            f"Çevrimdışı mod için api_mode='offline' seçin. {err_detail}"
         )
 
     if effective_corr_mode == "patch":
@@ -724,9 +749,17 @@ def postprocess_unified(
     if not isinstance(summary_list, list):
         summary_list = [str(summary_list)] if summary_list else []
 
-    cards_list = raw_response.get("kartlar", []) if do_cards else []
-    if not isinstance(cards_list, list):
-        cards_list = []
+    raw_cards = raw_response.get("kartlar", []) if do_cards else []
+    cards_list: list[dict] = []
+    if isinstance(raw_cards, list):
+        for k in raw_cards:
+            if isinstance(k, dict):
+                cards_list.append(
+                    {
+                        "soru": str(k.get("soru", "")),
+                        "cevap": str(k.get("cevap", "")),
+                    }
+                )
 
     formulas_out = _normalize_formulas_output(raw_response.get("formuller", []))
 
