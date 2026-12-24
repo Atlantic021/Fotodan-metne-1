@@ -8,25 +8,37 @@ import os
 import re
 
 import cv2
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
-from weasyprint import HTML
+
+from image_enhancer import compute_ink_gray, despeckle_binary_preserve_diacritics, imread_unicode
+
+try:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+except ImportError:
+    matplotlib = None  # type: ignore[assignment]
+    plt = None  # type: ignore[assignment]
+
+try:
+    from weasyprint import HTML
+except ImportError:
+    HTML = None  # type: ignore[assignment]
 
 
 def enhance_drawing_for_pdf(image_path: str) -> str:
     """
     Kırpılmış çizim/grafik görselini PDF için temizler:
     1. Şeffaf BGRA kanalı saf beyaz zeminle birleştirir.
-    2. Küçük nokta gürültülerini (connected components) temizler.
+    2. Renkli mürekkep korumalı gri tonlama (compute_ink_gray) ve nokta/eksen korumalı
+       gürültü temizliği uygular.
     3. Soluk çizgi ve eksenleri gama + unsharp mask ile netleştirir.
     4. İçeriğe göre sıkı kırpma yapıp dengeli beyaz kenar boşluğu ekler.
     """
     if not image_path or not os.path.exists(image_path):
         return ""
 
-    img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    img = imread_unicode(image_path, cv2.IMREAD_UNCHANGED)
     if img is None or img.size == 0:
         return ""
 
@@ -40,19 +52,16 @@ def enhance_drawing_for_pdf(image_path: str) -> str:
     else:
         white_bgr = img.copy()
 
-    # 2) Küçük izole gürültü noktalarını temizle
-    gray = cv2.cvtColor(white_bgr, cv2.COLOR_BGR2GRAY)
-    ink_bin = (gray < 235).astype(np.uint8) * 255
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(ink_bin, connectivity=8)
+    # 2) Renkli mürekkep (kırmızı/mavi/yeşil eksenler ve etiketler) korumalı temizlik
+    ink_gray = compute_ink_gray(white_bgr)
+    ink_bin_255 = np.where(ink_gray < 235, 0, 255).astype(np.uint8)
+    cleaned_bin = despeckle_binary_preserve_diacritics(
+        ink_bin_255, max_noise_area=6, protect_radius=12
+    )
     cleaned = white_bgr.copy()
-    for i in range(1, num_labels):
-        if stats[i, cv2.CC_STAT_AREA] < 12:
-            cleaned[labels == i] = (255, 255, 255)
+    cleaned[cleaned_bin == 255] = (255, 255, 255)
 
     # 3) Mürekkep kontrastını artır ve çizgileri keskinleştir
-    clean_gray = cv2.cvtColor(cleaned, cv2.COLOR_BGR2GRAY)
-    cleaned[clean_gray >= 235] = (255, 255, 255)
-
     gamma = 1.55
     lut = np.array([min(255, int(((i / 255.0) ** gamma) * 255.0)) for i in range(256)], dtype=np.uint8)
     darkened = cv2.LUT(cleaned, lut)
@@ -60,7 +69,7 @@ def enhance_drawing_for_pdf(image_path: str) -> str:
     blurred = cv2.GaussianBlur(darkened, (0, 0), 1.0)
     sharp = cv2.addWeighted(darkened, 1.35, blurred, -0.35, 0)
 
-    final_gray = cv2.cvtColor(sharp, cv2.COLOR_BGR2GRAY)
+    final_gray = compute_ink_gray(sharp)
     sharp[final_gray >= 242] = (255, 255, 255)
 
     # 4) Sıkı kırpma + düzenli beyaz kenar boşluğu
@@ -115,6 +124,8 @@ def _sanitize_latex_for_mathtext(latex: str) -> str | None:
 
 def render_latex_to_data_uri(latex: str) -> str | None:
     """LaTeX ifadesini 240 DPI şeffaf PNG veri URI'sine çevirir; başarısızsa None döndürür."""
+    if plt is None:
+        return None
     sanitized = _sanitize_latex_for_mathtext(latex)
     if not sanitized:
         return None
@@ -524,6 +535,10 @@ def export_note_to_pdf(
 </html>
 """
 
+    if HTML is None:
+        raise RuntimeError(
+            "weasyprint kurulu değil; PDF üretmek için `pip install weasyprint` çalıştırın."
+        )
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     HTML(string=html_doc).write_pdf(output_path)
     return output_path
