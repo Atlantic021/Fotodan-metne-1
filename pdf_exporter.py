@@ -177,6 +177,7 @@ def export_note_to_pdf(
     formulas: list[dict] | None = None,
     drawing_paths: list[str] | None = None,
     meta: dict | None = None,
+    drawing_items: list[dict] | None = None,
     title: str = "Ders Notu Raporu",
 ) -> str:
     """Yalnızca dijitalleştirilmiş çıktıları (metin, özet, formül, temiz grafik, kart) estetik PDF'e çevirir."""
@@ -239,20 +240,36 @@ def export_note_to_pdf(
         </section>
         """
 
-    # 3. Temizlenmiş Grafikler ve Çizimler bölümü
+# 3. Temizlenmiş Grafikler / Vektörel SVG Diyagramlar bölümü
     drawings_html = ""
     enhanced_figures = []
-    for idx, dpath in enumerate(drawing_paths, 1):
-        uri = enhance_drawing_for_pdf(dpath)
+
+    items_to_render = drawing_items or [
+        {"png_path": p, "svg_content": "", "engine": "raster"} for p in drawing_paths
+    ]
+
+    for idx, item in enumerate(items_to_render, 1):
+        svg_content = (item.get("svg_content") or "").strip()
+        engine = item.get("engine", "raster")
+
+        if svg_content:
+            svg_b64 = base64.b64encode(svg_content.encode("utf-8")).decode("ascii")
+            uri = f"data:image/svg+xml;base64,{svg_b64}"
+            caption = f"Şekil {idx} — Vektörel SVG Grafik ({html.escape(engine)})"
+        else:
+            uri = enhance_drawing_for_pdf(item.get("png_path", ""))
+            caption = f"Şekil {idx} — Temizlenmiş Grafik / Diyagram"
+
         if uri:
             enhanced_figures.append(
                 f"""
                 <figure class="drawing-card">
                     <img src="{uri}" alt="Grafik / Çizim {idx}">
-                    <figcaption>Şekil {idx} — Temizlenmiş Grafik / Diyagram</figcaption>
+                    <figcaption>{caption}</figcaption>
                 </figure>
                 """
             )
+
     if enhanced_figures:
         drawings_html = f"""
         <section>
