@@ -62,3 +62,35 @@ python app.py
 ```
 
 Terminalde verilen yerel adresi (varsayılan: `http://localhost:7860`) tarayıcınızda açarak kullanabilirsiniz.
+
+## API Kullanımını Minimuma İndirme Rehberi
+
+Bu sürümde gereksiz API anahtarı tüketimini önlemek için çok katmanlı maliyet koruması bulunur:
+
+| Mod | Dış API Çağrı Limiti | Davranış |
+| --- | --- | --- |
+| **`offline`** | **0 API** | OpenCV temizleme, PaddleOCR, yerel formül OCR (`ocr-local` / `pix2tex`), yerel OpenCV SVG ve çıkarımsal (extractive) özet. |
+| **`eco` (Varsayılan)** | **En fazla 1 API** | Tüm sayfaların metni + çözülmemiş formül kırpmaları sıkıştırılıp **tek bir birleştirilmiş** çağrıda gönderilir. |
+| **`quality`** | Kontrollü (varsayılan `6`) | İsteğe bağlı AI SVG yeniden çizim ve çoklu çağrıya izin verir (`MAX_API_CALLS_PER_RUN`). |
+
+### Uygulanan Tasarruf Mekanizmaları
+- **Merkezi API Yöneticisi (`api_manager.py`):** SQLite tabanlı SHA-256 disk önbelleği (aynı not/formül için **0 API**), çalıştırma bazlı bütçe limiti, devre kesici (`429`/`401`/`403` hatalarında boşa retry yapmaz), singleton Gemini istemcisi ve JPEG görsel sıkıştırma.
+- **Sıkı Formül Filtresi (`layout_analyzer.py`):** Türkçe kelimeler (`sinir`, `kesin`, `tanım`), tarihler (`24/12/2026`) ve geniş düz metin satırları artık yanlışlıkla `formula` olarak işaretlenmez.
+- **3 Katmanlı Formül OCR (`formula_ocr.py`):** `Tier 0` yerel OCR-to-LaTeX → `Tier 1` yerel `pix2tex` → yalnızca güven düşükse `Tier 2` koşullu Gemini.
+- **Yerel-Öncelikli SVG (`graph_vectorizer.py`):** Varsayılan olarak düzeltilmiş OpenCV kontur izleme (`RETR_TREE` + `fill-rule="evenodd"`) çalışır (**0 API**).
+- **Patch Modu & Tek Çağrı (`llm_processor.py`):** Yüksek güvenli OCR metinlerinde tüm notu tekrar yazdırmak yerine yalnızca hatalı kelimeler (`duzeltmeler`) istenir; çıkış tokenları büyük ölçüde düşürülür.
+
+### CLI Kullanım Örnekleri
+```bash
+# Tamamen çevrimdışı (0 API key)
+python main.py test_not.jpg --api-mode offline
+
+# Yerel Ollama ile özet + kart (0 dış API key)
+OLLAMA_BASE_URL=http://localhost:11434/v1 OLLAMA_MODEL=qwen2.5:7b python main.py test_not.jpg --provider ollama
+
+# Ekonomik mod (en fazla 1 birleştirilmiş çağrı, önbellek açık)
+python main.py test_not.jpg --api-mode eco
+
+# Sadece düzeltme + özet (5 kart kapalı -> daha az çıkış tokenı)
+python main.py test_not.jpg --api-mode eco --no-cards
+```

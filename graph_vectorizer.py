@@ -2,8 +2,19 @@ from __future__ import annotations
 
 import os
 import re
+
 import cv2
 import numpy as np
+
+from api_manager import (
+    APICache,
+    RunUsageTracker,
+    build_gemini_config,
+    compress_crop_for_vision,
+    extract_gemini_usage_tokens,
+    get_gemini_client,
+    is_quota_or_auth_error,
+)
 
 try:
     from google import genai
@@ -18,7 +29,6 @@ def _sanitize_svg(raw_text: str) -> str:
     if not raw_text:
         return ""
 
-    # Markdown kod bloklarını temizle ve <svg>...</svg> arasını al
     cleaned = re.sub(r"```(?:svg|xml|html)?", "", raw_text, flags=re.IGNORECASE).replace("```", "")
     match = re.search(r"<svg\b[\s\S]*?</svg>", cleaned, flags=re.IGNORECASE)
     if not match:
@@ -32,7 +42,6 @@ def _sanitize_svg(raw_text: str) -> str:
     svg = re.sub(r"\son\w+\s*=\s*(['\"]).*?\1", "", svg, flags=re.IGNORECASE)
     svg = re.sub(r"javascript:", "", svg, flags=re.IGNORECASE)
 
-    # xmlns ve viewBox zorunluluğunu garanti altına al
     open_tag_match = re.match(r"<svg\b[^>]*>", svg, flags=re.IGNORECASE)
     if not open_tag_match:
         return ""
@@ -68,15 +77,39 @@ def _prepare_clean_crop(crop_bgr: np.ndarray) -> np.ndarray:
     return bgr
 
 
-def _call_gemini_svg(crop_bgr: np.ndarray, api_key: str | None = None) -> str:
-    """El çizimi grafiği/diyagramı Gemini Vision ile sıfırdan temiz vektörel SVG'ye çizer."""
+def _call_gemini_svg(
+    crop_bgr: np.ndarray,
+    api_key: str | None = None,
+    usage: RunUsageTracker | None = None,
+    cache: APICache | None = None,
+) -> tuple[str, bool]:
+    """El çizimi grafiği/diyagramı önbellekli ve bütçe korumalı Gemini Vision ile SVG'ye çizer."""
+    img_bytes, mime_type = compress_crop_for_vision(
+        crop_bgr, max_side=768, grayscale=False, jpeg_quality=82
+    )
+    if not img_bytes:
+        return ("", False)
+
+    model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    cache_key = APICache.make_hash("svg_vectorize", model_name.encode("utf-8") + b"|" + img_bytes)
+
+    if cache is not None:
+        cached = cache.get(cache_key)
+        if cached and (cached.get("svg") or "").strip():
+            if usage is not None:
+                usage.record_cache_hit()
+            return (str(cached["svg"]), True)
+
     resolved_key = (api_key or os.getenv("GEMINI_API_KEY") or "").strip()
     if not (resolved_key and genai is not None and types is not None):
-        return ""
+        return ("", False)
 
-    ok, png_buf = cv2.imencode(".png", crop_bgr)
-    if not ok:
-        return ""
+    if usage is not None and not usage.can_call("gemini"):
+        return ("", False)
+
+    client = get_gemini_client(resolved_key)
+    if client is None:
+        return ("", False)
 
     prompt = """
 Bu görselde el çizimi bir ders notu grafiği, koordinat sistemi veya şema bulunuyor.
@@ -91,73 +124,123 @@ Kurallar:
 """
 
     try:
-        client = genai.Client(api_key=resolved_key)
-        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+        config = build_gemini_config(types, model_name, max_output_tokens=2048)
         resp = client.models.generate_content(
             model=model_name,
             contents=[
-                types.Part.from_bytes(data=png_buf.tobytes(), mime_type="image/png"),
+                types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
                 prompt,
             ],
-            config=types.GenerateContentConfig(temperature=0.1),
+            config=config,
         )
-        return _sanitize_svg(resp.text or "")
-    except Exception:
-        return ""
+        in_tok, out_tok, th_tok = extract_gemini_usage_tokens(resp)
+        if usage is not None:
+            usage.record_call(
+                "gemini",
+                model=model_name,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                thought_tokens=th_tok,
+            )
+
+        sanitized = _sanitize_svg(getattr(resp, "text", None) or "")
+        if sanitized and cache is not None:
+            cache.set(cache_key, "svg_vectorize", {"svg": sanitized})
+        return (sanitized, False)
+    except Exception as exc:
+        if usage is not None and is_quota_or_auth_error(exc):
+            usage.trip_circuit("gemini")
+        return ("", False)
 
 
 def _trace_drawing_to_svg_opencv(crop_bgr: np.ndarray) -> str:
-    """API yoksa veya hata verirse çizimi çevrimdışı OpenCV konturlarıyla vektörel SVG'ye dönüştürür."""
+    """
+    Çizimi tamamen çevrimdışı (0 API) olarak temiz vektörel SVG'ye dönüştürür.
+    Küçük toz gürültülerini temizler, sıkı viewBox kırpması yapar ve fill-rule="evenodd"
+    ile iç içe konturların (çember, eksen kutuları vb.) içi dolu blok olmasını önler.
+    """
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
-    h, w = gray.shape[:2]
-
     binary = (gray < 205).astype(np.uint8) * 255
-    contours, _ = cv2.findContours(binary, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
 
-    paths: list[str] = []
+    # Küçük gürültü noktalarını temizle
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    clean_bin = binary.copy()
+    for i in range(1, num_labels):
+        if stats[i, cv2.CC_STAT_AREA] < 6:
+            clean_bin[labels == i] = 0
+
+    coords = cv2.findNonZero(clean_bin)
+    if coords is None:
+        return ""
+
+    x, y, cw, ch = cv2.boundingRect(coords)
+    roi = clean_bin[y : y + ch, x : x + cw]
+    contours, _ = cv2.findContours(roi, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+
+    pad = 12
+    subpaths: list[str] = []
     for cnt in contours:
-        if cv2.contourArea(cnt) < 8 and cv2.arcLength(cnt, False) < 12:
+        area = cv2.contourArea(cnt)
+        arc_len = cv2.arcLength(cnt, False)
+        if area < 4 and arc_len < 10:
             continue
-        epsilon = max(1.0, 0.004 * cv2.arcLength(cnt, True))
+        epsilon = max(0.8, 0.0035 * cv2.arcLength(cnt, True))
         approx = cv2.approxPolyDP(cnt, epsilon, True).reshape(-1, 2)
         if len(approx) < 2:
             continue
-        coords = " ".join(f"L {int(x)},{int(y)}" for x, y in approx[1:])
-        d = f"M {int(approx[0][0])},{int(approx[0][1])} {coords} Z"
-        paths.append(f'  <path d="{d}" fill="#0F172A" stroke="#0F172A" stroke-width="0.6" />')
+        px0, py0 = int(approx[0][0]) + pad, int(approx[0][1]) + pad
+        rest = " ".join(f"L {int(px) + pad},{int(py) + pad}" for px, py in approx[1:])
+        subpaths.append(f"M {px0},{py0} {rest} Z")
 
-    if not paths:
+    if not subpaths:
         return ""
 
-    pad = 16
-    vb = f"{-pad} {-pad} {w + 2 * pad} {h + 2 * pad}"
+    vb_w = cw + 2 * pad
+    vb_h = ch + 2 * pad
+    d_attr = " ".join(subpaths)
     return (
-        f'<svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" viewBox="{vb}">\n'
-        f'  <rect x="{-pad}" y="{-pad}" width="{w + 2 * pad}" height="{h + 2 * pad}" fill="#FFFFFF"/>\n'
-        + "\n".join(paths)
-        + "\n</svg>"
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb_w} {vb_h}">\n'
+        f'  <rect x="0" y="0" width="{vb_w}" height="{vb_h}" fill="#FFFFFF"/>\n'
+        f'  <path d="{d_attr}" fill="#0F172A" fill-rule="evenodd" stroke="none"/>\n'
+        "</svg>"
     )
 
 
 def vectorize_drawing_to_svg(
     crop_bgr: np.ndarray,
     api_key: str | None = None,
+    allow_api: bool = False,
+    prefer_local: bool = True,
+    usage: RunUsageTracker | None = None,
+    cache: APICache | None = None,
 ) -> dict:
     """
-    El çizimi grafiği önce Gemini Vision ile sıfırdan SVG'ye çizer;
-    başarısız olursa otomatik olarak çevrimdışı OpenCV vektör izlemeye düşer.
+    El çizimi grafiği varsayılan olarak çevrimdışı OpenCV vektör izleme ile SVG'ye çevirir (0 API).
+    Yalnızca allow_api=True ve prefer_local=False ise Gemini Vision'a başvurur;
+    hata veya bütçe aşımında yine OpenCV çıktısına düşer.
     """
     if crop_bgr is None or crop_bgr.size == 0:
-        return {"svg": "", "engine": "none"}
+        return {"svg": "", "engine": "none", "cached": False}
 
     clean_crop = _prepare_clean_crop(crop_bgr)
 
-    svg = _call_gemini_svg(clean_crop, api_key=api_key)
+    if prefer_local or not allow_api:
+        traced_svg = _trace_drawing_to_svg_opencv(clean_crop)
+        if traced_svg:
+            return {"svg": traced_svg, "engine": "opencv-trace", "cached": False}
+        return {"svg": "", "engine": "none", "cached": False}
+
+    svg, was_cached = _call_gemini_svg(
+        clean_crop,
+        api_key=api_key,
+        usage=usage,
+        cache=cache,
+    )
     if svg:
-        return {"svg": svg, "engine": "gemini-svg"}
+        return {"svg": svg, "engine": "gemini-svg", "cached": was_cached}
 
     traced_svg = _trace_drawing_to_svg_opencv(clean_crop)
     if traced_svg:
-        return {"svg": traced_svg, "engine": "opencv-trace"}
+        return {"svg": traced_svg, "engine": "opencv-trace", "cached": False}
 
-    return {"svg": "", "engine": "none"}
+    return {"svg": "", "engine": "none", "cached": False}

@@ -4,8 +4,9 @@ import argparse
 import os
 import cv2
 
+from api_manager import APICache, RunUsageTracker
+from llm_processor import postprocess_unified
 from vision_ocr import NotebookVisionPipeline
-from llm_processor import postprocess_with_llm
 
 
 def run_pipeline(
@@ -14,8 +15,14 @@ def run_pipeline(
     api_key: str | None = None,
     remove_vertical_lines: bool = False,
     use_llm: bool = True,
+    api_mode: str = "eco",
+    use_cache: bool = True,
+    provider: str = "auto",
+    do_correct: bool = True,
+    do_summary: bool = True,
+    do_cards: bool = True,
 ) -> dict:
-    """Görüntü temizleme, OCR, dil algılama ve LLM aşamalarını uçtan uca çalıştırır."""
+    """Görüntü temizleme, OCR, dil algılama ve bütçe kontrollü LLM aşamalarını çalıştırır."""
     pipeline = NotebookVisionPipeline(
         lang=lang,
         remove_horizontal_lines=True,
@@ -23,19 +30,31 @@ def run_pipeline(
     )
     vision_out = pipeline.process(image_path)
 
+    tracker = RunUsageTracker(api_mode=api_mode, use_cache=use_cache)
+    cache = APICache() if use_cache else None
+
     llm_out = None
     if use_llm:
-        llm_out = postprocess_with_llm(
+        allow_api = tracker.api_mode != "offline"
+        llm_out = postprocess_unified(
             raw_text=vision_out["full_text"],
             detected_lang=vision_out["meta"].get("detected_lang", "unknown"),
+            avg_ocr_confidence=float(vision_out["meta"].get("avg_confidence", 0.0)),
             api_key=api_key or os.getenv("GEMINI_API_KEY"),
+            provider_preference=provider,
+            do_correct=do_correct,
+            do_summary=do_summary,
+            do_cards=do_cards and allow_api,
+            usage=tracker,
+            cache=cache,
+            allow_api=allow_api,
         )
 
-    return {"vision": vision_out, "llm": llm_out}
+    return {"vision": vision_out, "llm": llm_out, "usage": tracker}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Ders Notu Tarayıcı — MVP Çalıştırıcı")
+    parser = argparse.ArgumentParser(description="Ders Notu Tarayıcı — Minimum API Çalıştırıcı")
     parser.add_argument("image_path", nargs="?", default="test_not.jpg", help="Defter fotoğrafı yolu")
     parser.add_argument("--lang", default="tr", help="PaddleOCR dil kodu (varsayılan: tr)")
     parser.add_argument(
@@ -48,6 +67,33 @@ def main() -> None:
         action="store_true",
         help="Yalnızca OpenCV + PaddleOCR çalıştırır (API anahtarı gerekmez)",
     )
+    parser.add_argument(
+        "--api-mode",
+        choices=["offline", "eco", "quality"],
+        default="eco",
+        help="API kullanım modu: offline (0 API), eco (en fazla 1 API), quality (çoklu API)",
+    )
+    parser.add_argument(
+        "--provider",
+        choices=["auto", "ollama", "gemini", "groq"],
+        default="auto",
+        help="LLM sağlayıcı tercihi (varsayılan: auto)",
+    )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="SQLite disk önbelleğini devre dışı bırakır",
+    )
+    parser.add_argument(
+        "--no-summary",
+        action="store_true",
+        help="Özet üretimini kapatarak çıkış tokenından tasarruf eder",
+    )
+    parser.add_argument(
+        "--no-cards",
+        action="store_true",
+        help="5 çalışma kartı üretimini kapatarak çıkış tokenından tasarruf eder",
+    )
     args = parser.parse_args()
 
     res = run_pipeline(
@@ -55,6 +101,11 @@ def main() -> None:
         lang=args.lang,
         remove_vertical_lines=args.kareli,
         use_llm=not args.no_llm,
+        api_mode=args.api_mode,
+        use_cache=not args.no_cache,
+        provider=args.provider,
+        do_summary=not args.no_summary,
+        do_cards=not args.no_cards,
     )
 
     vision = res["vision"]
@@ -65,6 +116,8 @@ def main() -> None:
 
     print("=== META BİLGİLER ===")
     print(vision["meta"])
+    print("\n=== API KULLANIM RAPORU ===")
+    print(res["usage"].summary_markdown())
     print("\n=== HAM OCR METNİ ===")
     print(vision["full_text"])
 

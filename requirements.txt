@@ -5,7 +5,9 @@ paddlepaddle
 paddleocr
 langdetect
 google-genai
+openai
 python-dotenv
 matplotlib
 gradio
 weasyprint
+# pix2tex  # Opsiyonel: çevrimdışı yerel formül OCR (0 API)
